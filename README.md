@@ -1,33 +1,37 @@
 # CodEco Experiment
 
-Pipeline reproduzível para avaliar o efeito de codecs de áudio em bioacústica.
-O projeto compara a baseline PCM com reconstruções produzidas por codecs
-tradicionais e neurais, mede fidelidade acústica, extrai embeddings de modelos
-fundacionais e avalia classificação multirrótulo.
+A reproducible pipeline for evaluating how audio codecs affect bioacoustics.
+The project compares a PCM baseline with reconstructions produced by
+traditional and neural codecs, measures acoustic fidelity, extracts embeddings
+from foundation models and evaluates multi-label classification.
 
-O pipeline foi organizado em etapas encadeadas, com cache, checkpoints,
-retomada, logs e acompanhamento de progresso. Uma falha interrompe imediatamente
-a execução e impede que etapas posteriores sejam iniciadas com dados
-incompletos.
+The pipeline is organized as chained stages with caching, checkpoints, resume,
+logs and progress reporting. A failure stops the run immediately and prevents
+later stages from starting on incomplete data.
 
-## Protocolo experimental
+## Experimental protocol
 
-- Áudio mono com 4 segundos por clipe.
-- Taxa de amostragem de 48 kHz.
-- Baseline PCM de 16 bits.
-- Datasets ECOSoundSet e PteroSet PPA1.
-- Codecs FFmpeg: FLAC, MP3, AAC, Opus e LC3.
-- Codec neural: EnCodec de 48 kHz nas bandas de 6, 12 e 24 kbps.
-- Modelos de embeddings: BirdNET 2.4 e Google Perch v2.
-- Classificação multirrótulo com MLP e os protocolos baseline e *matched*.
-- Análise pareada por `dataset + clip_id` contra uma única baseline.
+- Mono audio, 4 seconds per clip.
+- 48 kHz sampling rate.
+- 16-bit PCM baseline.
+- ECOSoundSet and PteroSet PPA1 datasets.
+- FFmpeg codecs: FLAC, MP3, AAC, Opus and LC3.
+- Neural codec: 48 kHz EnCodec at 6, 12 and 24 kbps.
+- Embedding models: BirdNET 2.4 and Google Perch v2.
+- Multi-label classification with the heads listed in
+  `config/classification_heads.json` (`mlp` and `linear`) under three
+  protocols: `clean_to_clean`, `train_orig_test_comp` and
+  `train_comp_test_comp`.
+- Paired analysis by `dataset + clip_id` against a single baseline.
 
-As definições do corpus ficam em `config/manifests.parquet`. O conjunto usado
-pelas execuções autônomas fica em `config/standalone-examples.json`.
+The corpus definition is in `config/manifests.parquet`. The fixed examples used
+by the test runs are in `config/standalone-examples.json`. The remaining files
+in `config/` hold the signal protocol, codec conditions, codec evaluation
+sample, class selection, classification heads and figure settings.
 
 ## Pipeline
 
-O ponto de entrada executa as etapas nesta ordem:
+The entry point runs the stages in this order:
 
 ```text
 environment
@@ -42,40 +46,40 @@ environment
     → graphs
 ```
 
-| Etapa | Função |
+| Stage | Purpose |
 | --- | --- |
-| `environment` | Valida Python, `uv`, dependências, FFmpeg, codecs, CPU e GPUs. |
-| `datasets` | Baixa, extrai e valida os datasets definidos pelo manifesto. |
-| `flops` | Mede o custo computacional das condições experimentais. |
-| `prepare_baseline` | Constrói o índice canônico e materializa a baseline PCM. |
-| `ffmpeg` | Codifica, decodifica e calcula métricas para os codecs FFmpeg. |
-| `encodec` | Executa EnCodec em GPU e calcula as mesmas métricas de reconstrução. |
-| `embeddings` | Produz embeddings BirdNET e Perch para baseline e reconstruções. |
-| `classify` | Treina e avalia o MLP conforme o protocolo experimental. |
-| `analyze` | Calcula correlações e tabelas de taxa-distorção. |
-| `graphs` | Gera dispersões baseline × codec e curvas de taxa-distorção. |
+| `environment` | Validates Python, `uv`, dependencies, FFmpeg, codecs, CPU and GPUs. |
+| `datasets` | Downloads, extracts and validates the datasets defined by the manifest. |
+| `flops` | Measures the computational cost of the experimental conditions. |
+| `prepare_baseline` | Builds the canonical clip index and materializes the PCM baseline. |
+| `ffmpeg` | Encodes, decodes and computes reconstruction metrics for the FFmpeg codecs. |
+| `encodec` | Runs EnCodec on GPU and computes the same reconstruction metrics. |
+| `embeddings` | Produces BirdNET and Perch embeddings for the baseline and every reconstruction. |
+| `classify` | Trains and evaluates every classification head under the experimental protocols. |
+| `analyze` | Computes index agreement, rate-distortion, Pareto front and classification non-inferiority tables. |
+| `graphs` | Generates the figures from the analysis tables. |
 
-O estado de cada etapa é propagado pelo `Codeco.context`. As etapas de codecs e
-embeddings recebem a mesma baseline preparada no início do experimento.
+Each stage's state is propagated through `Codeco.context`. The codec and
+embedding stages receive the same baseline prepared at the start of the run.
 
-## Requisitos
+## Requirements
 
 - Python 3.12.
 - [`uv`](https://docs.astral.sh/uv/) 0.13.8.
-- FFmpeg com suporte aos encoders e decoders utilizados pelo experimento.
-- GPU NVIDIA com CUDA para a etapa EnCodec. Não existe fallback de EnCodec para
-  CPU.
-- Espaço livre suficiente para datasets, modelos e resultados.
-- Pelo menos 15 GiB livres no filesystem de `data/cache` para preparar a
-  baseline PCM.
+- FFmpeg with the encoders and decoders used by the experiment.
+- An NVIDIA GPU with CUDA for the EnCodec stage. There is no CPU fallback for
+  EnCodec.
+- Enough free space for datasets, models and results.
+- At least 15 GiB free on the `data/cache` filesystem to prepare the PCM
+  baseline.
 
-As dependências Python e suas versões estão registradas em `pyproject.toml` e
+Python dependencies and their versions are recorded in `pyproject.toml` and
 `uv.lock`.
 
-## Instalação
+## Installation
 
-Após clonar o repositório, entre em sua raiz e instale a versão requerida do
-`uv`.
+After cloning the repository, enter its root and install the required `uv`
+version.
 
 Linux:
 
@@ -89,34 +93,33 @@ Windows PowerShell:
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/0.13.8/install.ps1 | iex"
 ```
 
-Sincronize o ambiente:
+Synchronize the environment:
 
 ```bash
 uv sync --locked
 ```
 
-O comando cria a `.venv` do projeto. Não é necessário ativá-la para usar os
-comandos documentados abaixo.
+This creates the project's `.venv`. You do not need to activate it to use the
+commands below.
 
-## Execução completa
+## Full run
 
-Execute o pipeline científico completo:
-
-```bash
-.venv/bin/python -m codeco.main
-```
-
-O pipeline reutiliza downloads, modelos, caches e checkpoints compatíveis. Se
-uma etapa falhar, corrija a causa e execute novamente o mesmo comando para
-retomar o processamento.
-
-Para descartar o estado gerado e iniciar uma nova execução científica:
+Run the complete scientific pipeline:
 
 ```bash
-.venv/bin/python -m codeco.main --clean
+uv run -m codeco.main
 ```
 
-`--clean` remove:
+The pipeline reuses compatible downloads, models, caches and checkpoints. If a
+stage fails, fix the cause and run the same command again to resume.
+
+To discard generated state and start a new scientific run:
+
+```bash
+uv run -m codeco.main --clean
+```
+
+`--clean` removes:
 
 - `data/cache/`;
 - `data/checkpoints/`;
@@ -124,21 +127,56 @@ Para descartar o estado gerado e iniciar uma nova execução científica:
 - `data/samples/`;
 - `results/`.
 
-O comando preserva:
+It preserves:
 
 - `data/datasets/`;
 - `data/downloads/`;
 - `data/models/`;
 - `data/tests/`.
 
-## Datasets e modelos
+`uv run -m codeco.main --test` runs the whole pipeline quickly on the fixed
+examples of `config/standalone-examples.json` and writes everything under
+`data/tests/pipeline/`. Combined with `--clean`, it only clears
+`data/tests/pipeline/`.
 
-`datasets()` verifica primeiro `data/datasets/`. Um dataset já extraído e
-válido não é baixado novamente. Downloads incompletos permanecem em
-`data/downloads/` para retomada; arquivos compactados são removidos depois da
-extração e validação completas.
+## Running a single stage
 
-Os modelos são armazenados de forma persistente em:
+Each stage module can be run on its own:
+
+```bash
+uv run -m codeco.<module>          # real stage
+uv run -m codeco.<module> --test   # test flow on the fixed examples
+```
+
+Without `--test`, the command runs only that module's real stage, exactly as
+`codeco.main` calls it, and reads the real output of the previous stage. If
+that output does not exist, the run stops with a message naming the missing
+input; nothing earlier is rebuilt implicitly.
+
+| Module | Real stage reads | `--test` |
+| --- | --- | --- |
+| `environment` | — | same as the real stage |
+| `download_datasets` | — | same as the real stage |
+| `prepare_table` | manifest and datasets | loads the fixed examples |
+| `flops` | — | 2 repetitions, `data/tests/flops/` |
+| `ffmpeg` | prepared baseline | `data/tests/ffmpeg/` |
+| `encodec` | prepared baseline | `data/tests/encodec/` |
+| `embeddings` | prepared baseline | `data/tests/embeddings/` |
+| `classify` | `results/tables/{birdnet,perch}_embeddings.csv` | `data/tests/classify/` |
+| `analyze` | `results/tables/` | `data/tests/analyze/` |
+| `graph` | `results/tables/` | `data/tests/graph/` |
+
+The other command-line options of each module apply only to `--test`; the real
+stage always uses the same arguments as `codeco.main`.
+
+## Datasets and models
+
+`datasets()` first checks `data/datasets/`. A dataset that is already extracted
+and valid is not downloaded again. Incomplete downloads stay in
+`data/downloads/` so they can resume; archives are removed after extraction and
+full validation.
+
+Models are stored persistently in:
 
 ```text
 data/models/
@@ -147,60 +185,60 @@ data/models/
 └── tensorflow_hub/
 ```
 
-Esses modelos não são removidos por `--clean`.
+`--clean` does not remove these models.
 
-## Baseline, cache e checkpoints
+## Baseline, cache and checkpoints
 
-`prepare_baseline()` cria `data/cache/clip_table.parquet` e materializa a
-baseline em `data/cache/baseline_pcm/`. Cada dataset possui um arquivo NumPy
-mapeável em memória, enquanto `index.parquet` relaciona `dataset + clip_id` à
-posição correspondente.
+`prepare_baseline()` creates `data/cache/clip_table.parquet` and materializes
+the baseline in `data/cache/baseline_pcm/`. Each dataset has one memory-mappable
+NumPy file, and `index.parquet` maps `dataset + clip_id` to its position.
 
-O cache evita reler e reamostrar os WAVs em cada condição. FFmpeg, EnCodec e os
-produtores de embeddings acessam o mesmo PCM preparado. O cache só é
-reconstruído quando manifesto, protocolo ou sequência de clipes mudam.
+The cache avoids re-reading and resampling the WAV files for every condition.
+FFmpeg, EnCodec and the embedding producers all read the same prepared PCM. The
+cache is rebuilt only when the manifest, the protocol or the clip sequence
+changes.
 
-Checkpoints ficam em `data/cache/checkpoints.sqlite3` ou nos diretórios
-específicos da etapa. O processamento é registrado em lotes, permitindo retomar
-execuções sem repetir resultados já concluídos.
+Checkpoints live in `data/cache/checkpoints.sqlite3` or in stage-specific
+directories. Work is recorded in batches, so a run can resume without repeating
+completed results.
 
-Todos os caminhos de arquivos pertencentes ao projeto são persistidos em forma
-relativa à raiz do repositório. Ao carregar caches, índices ou checkpoints, o
-pipeline os resolve contra a raiz descoberta por `CodecoPath`, permitindo mover
-ou copiar o checkout sem manter referências à localização anterior.
+Every project-owned file path is persisted relative to the repository root.
+When caches, indexes or checkpoints are loaded, the pipeline resolves them
+against the root discovered by `CodecoPath`, so the checkout can be moved or
+copied without keeping references to its previous location.
 
-## Testes autônomos
+## Test runs
 
-Cada módulo pode ser executado separadamente sem iniciar `environment()`,
-`datasets()` ou `prepare_baseline()`. As etapas que processam clipes usam os 80
-exemplos reais e balanceados de `config/standalone-examples.json`:
+The test flows (`--test`) run each stage without starting `environment()`,
+`datasets()` or `prepare_baseline()`. The stages that process clips use the 80
+real, balanced examples of `config/standalone-examples.json`:
 
-- 40 clipes por dataset;
-- duas classes por dataset;
-- 20 clipes de treino, 10 de validação e 10 de teste por dataset.
+- 40 clips per dataset;
+- two classes per dataset;
+- 20 training, 10 validation and 10 test clips per dataset.
 
-O teste de FLOPs é independente desse conjunto e usa seu próprio sinal
-determinístico de 4 segundos.
+The FLOPs test does not use this set; it uses its own deterministic 4-second
+signal. The examples' audio files must already be in `data/datasets/`.
 
-Para verificar o fluxo completo com esse conjunto, execute na ordem:
+To check the whole flow on this set, run in order:
 
 ```bash
-.venv/bin/python -m codeco.flops
-.venv/bin/python -m codeco.ffmpeg
-.venv/bin/python -m codeco.encodec
-.venv/bin/python -m codeco.embeddings
-.venv/bin/python -m codeco.classify
-.venv/bin/python -m codeco.analyze
-.venv/bin/python -m codeco.graph
+uv run -m codeco.flops --test
+uv run -m codeco.ffmpeg --test
+uv run -m codeco.encodec --test
+uv run -m codeco.embeddings --test
+uv run -m codeco.classify --test
+uv run -m codeco.analyze --test
+uv run -m codeco.graph --test
 ```
 
-As etapas dependentes reutilizam os artefatos autônomos correspondentes:
-`classify` consome os índices de `embeddings`, `analyze` reúne as métricas de
-FFmpeg e EnCodec, e `graph` consome a análise. `analyze` também verifica se a
-baseline e todas as condições de codec contêm exatamente os 80 clipes
-configurados; resultados parciais não são aceitos.
+Dependent stages reuse the corresponding test artifacts: `classify` consumes
+the `embeddings` indexes, `analyze` combines the FFmpeg and EnCodec metrics, and
+`graph` consumes the analysis. `analyze` also checks that the baseline and every
+codec condition contain exactly the 80 configured clips; partial results are
+rejected.
 
-Todos os artefatos autônomos ficam sob `data/tests/`:
+All test artifacts live under `data/tests/`:
 
 ```text
 data/tests/
@@ -210,56 +248,125 @@ data/tests/
 ├── embeddings/
 ├── classify/
 ├── analyze/
-└── graph/
+├── graph/
+└── pipeline/      # codeco.main --test
 ```
 
-Esses arquivos são descartáveis e não são misturados aos resultados
-científicos.
+These files are disposable and are never mixed with the scientific results.
 
-## Resultados
+## Results
 
-A execução integrada grava saídas destinadas à inspeção humana sob `results/`:
+The integrated run writes human-readable outputs under `results/`:
 
 ```text
 results/
 ├── benchmarks/
 │   └── flops.csv
 ├── tables/
+│   ├── corpus_summary.csv, natural_class_distributions.csv, selections/
 │   ├── ffmpeg_metrics.csv
 │   ├── encodec_metrics.csv
 │   ├── birdnet_embeddings.csv
 │   ├── perch_embeddings.csv
-│   ├── classification_*.csv
+│   ├── classification_<dataset>_<model>_<head>.csv
+│   ├── classification_noninferiority.csv
+│   ├── paired_index_errors.csv
+│   ├── alignment_summary.csv
 │   ├── index_correlations.csv
-│   └── rate_distortion.csv
+│   ├── index_preservation.csv
+│   ├── index_best_ccc.csv
+│   ├── index_largest_agreement_gaps.csv
+│   ├── index_largest_normalized_errors.csv
+│   ├── reconstruction_summary.csv
+│   ├── rate_distortion.csv
+│   └── pareto_front.csv
 ├── graphs/
-│   ├── scatter_*.png
-│   └── rate_distortion_*.png
+│   ├── natural_class_distributions.png
+│   ├── class_selection_sensitivity.png
+│   ├── selected_class_distributions.png
+│   ├── perch_padding.png
+│   ├── payload_distortion.png
+│   ├── index_preservation_heatmap_<dataset>.png
+│   ├── index_scatter_<dataset>_<index>.png
+│   ├── scatter_<dataset>_<index>.png
+│   ├── rate_distortion_<dataset>.png
+│   └── f1_vs_bitrate_<head>_<protocol>.{png,pdf}
 └── logs/
 ```
 
-`ffmpeg_metrics.csv` contém a baseline única e as condições FLAC, MP3, AAC,
-Opus e LC3. `encodec_metrics.csv` contém somente as três condições EnCodec. A
-análise reúne logicamente os dois arquivos e compara todas as reconstruções com
-a mesma baseline por `dataset + clip_id`.
+`ffmpeg_metrics.csv` holds the single baseline and the FLAC, MP3, AAC, Opus and
+LC3 conditions. `encodec_metrics.csv` holds only the three EnCodec conditions.
+The analysis combines both files and compares every reconstruction with the
+same baseline by `dataset + clip_id`.
 
-As correlações dos índices acústicos incluem Pearson, Spearman e o coeficiente
-de correlação de concordância de Lin (CCC). As tabelas de taxa-distorção mantêm
-bitrate, Mel-SSIM, SNR e Mel-RMSE.
+The acoustic-index correlations include Pearson, Spearman and Lin's
+concordance correlation coefficient (CCC). The rate-distortion tables keep
+bitrate, Mel-SSIM, SNR and Mel-RMSE. `classification_noninferiority.csv` holds
+the change in macro-F1 and balanced accuracy against the uncompressed baseline,
+with bootstrap confidence intervals and the non-inferiority test at a 0.02
+margin.
 
-## Estrutura do repositório
+The `f1_vs_bitrate` figures plot the change in macro-F1 against effective
+bitrate for the `mlp` head, under `train_orig_test_comp` and
+`train_comp_test_comp`. The PDF copy is meant for LaTeX.
+
+## Code layout
+
+```text
+src/codeco/
+├── main.py               # Codeco: chains the stages
+├── environment.py        # environment()
+├── download_datasets.py  # datasets()
+├── flops.py              # flops()
+├── prepare_table.py      # prepare_baseline() and the fixed test examples
+├── ffmpeg.py             # ffmpeg()
+├── encodec.py            # encodec()
+├── embeddings/           # embeddings()
+│   ├── __init__.py       #   orchestration: BirdNET, then Perch
+│   ├── __main__.py       #   command line
+│   ├── birdnet.py        #   BirdNET backend
+│   ├── perch.py          #   Perch backend
+│   └── common.py         #   conditions, reconstruction, EnCodec pool, checkpoint, cache reuse
+├── classify/             # classify()
+│   ├── __init__.py       #   orchestration per model and head
+│   ├── __main__.py       #   command line
+│   └── common.py         #   classifiers, training and evaluation
+├── analyze.py            # analyze()
+├── graph.py              # graphs()
+├── metrics.py            # acoustic indices v1 and reconstruction metrics
+├── alignment.py          # signed normalized cross-correlation alignment
+├── shared.py             # code shared by several stages: logging, checkpoint,
+│                         #   clip loading, evaluation tasks (FFmpeg/EnCodec)
+├── protocol.py, codec_config.py, corpora.py, provenance.py, codeco_path.py
+```
+
+`metrics.py` keeps its constants in commented blocks. The acoustic-index and
+log-Mel values are frozen: changing them changes the results. The
+acoustic-index version enters the FFmpeg and EnCodec run fingerprints, but the
+log-Mel constants do not, so a deliberate change to them must bump
+`IMPLEMENTATION_VERSION` in `ffmpeg.py` and `encodec.py`; otherwise cached
+results computed with the old values would be reused.
+
+Lint the code with:
+
+```bash
+uv run ruff check src/codeco
+```
+
+## Repository structure
 
 ```text
 .
-├── config/             # Manifesto e exemplos autônomos
-├── data/               # Datasets, modelos, caches, checkpoints e testes
-├── results/            # Resultados científicos legíveis por humanos
-├── src/codeco/         # Implementação das etapas do pipeline
-├── pyproject.toml      # Metadados e dependências do projeto
-├── uv.lock             # Resolução reproduzível das dependências
+├── config/             # Manifest, protocol and experiment settings
+├── data/               # Datasets, models, caches, checkpoints and tests
+├── results/            # Human-readable scientific results
+├── scripts/            # Auxiliary scripts (local FFmpeg LC3 build)
+├── src/codeco/         # Pipeline implementation
+├── pyproject.toml      # Project metadata and dependencies
+├── uv.lock             # Reproducible dependency resolution
 └── README.md
 ```
 
-Diretórios grandes ou reproduzíveis sob `data/` e `results/` não devem ser
-versionados. O código, as configurações e os arquivos de ambiente determinam a
-execução reproduzível do experimento.
+Large or reproducible directories under `data/` and `results/` should not be
+versioned. The code, the configuration and the environment files determine the
+reproducible execution of the experiment.

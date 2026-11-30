@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import logging
 import os
 import queue
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Sequence
 
@@ -34,12 +32,14 @@ from sklearn.metrics import (
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
+from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer, StandardScaler
+from sklearn.utils import shuffle as sklearn_shuffle
 from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
 from codeco.codeco_path import CodecoPath
-from codeco.prepare_table import TqdmLoggingHandler
+from codeco.shared import configure_logging, log_header, log_section
 
 
 IMPLEMENTATION_VERSION = "3"
@@ -84,6 +84,240 @@ SOURCE_COLUMNS = (
 )
 LOGGER = logging.getLogger("codeco.classify_embeddings")
 _CPU_CONDITION_STATE: dict[str, object] = {}
+
+
+HIDDEN = 256
+ALPHA = 1e-3
+MAX_ITER = 300
+
+
+def _gpu_forward(torch, x, parameters):
+    w1, b1, w2, b2 = parameters
+    hidden = torch.relu(x @ w1 + b1)
+    return torch.sigmoid(hidden @ w2 + b2), hidden
+
+
+def _gpu_binary_mlp(
+    torch,
+    x_scaled,
+    labels,
+    device,
+    seed,
+    early_stopping=True,
+    monitor_x_scaled=None,
+    monitor_labels=None,
+):
+    """Port the installed sklearn MLPClassifier binary training loop to CUDA."""
+    if np.all(labels == labels[0]):
+        return {
+            "constant": int(labels[0]),
+            "epochs": 0,
+            "stop_reason": "constant",
+            "loss_curve": [],
+            "validation_loss_curve": [],
+        }
+
+    dtype = x_scaled.dtype
+    input_dimension = int(x_scaled.shape[1])
+    random_state = np.random.RandomState(seed)
+    bound1 = np.sqrt(6.0 / (input_dimension + HIDDEN))
+    bound2 = np.sqrt(6.0 / (HIDDEN + 1))
+    initial = [
+        random_state.uniform(-bound1, bound1, (input_dimension, HIDDEN)).astype(dtype),
+        random_state.uniform(-bound1, bound1, HIDDEN).astype(dtype),
+        random_state.uniform(-bound2, bound2, (HIDDEN, 1)).astype(dtype),
+        random_state.uniform(-bound2, bound2, 1).astype(dtype),
+    ]
+    indices = np.arange(len(x_scaled), dtype=int)
+    if early_stopping:
+        fit_indices, validation_indices = train_test_split(
+            indices,
+            random_state=random_state,
+            test_size=0.1,
+            stratify=labels,
+        )
+    else:
+        fit_indices = indices
+        validation_indices = None
+    x = torch.as_tensor(x_scaled, dtype=torch.float32, device=device)
+    y = torch.as_tensor(labels.reshape(-1, 1), dtype=torch.float32, device=device)
+    monitor_x = (
+        torch.as_tensor(monitor_x_scaled, dtype=torch.float32, device=device)
+        if monitor_x_scaled is not None
+        else None
+    )
+    monitor_y = (
+        torch.as_tensor(
+            np.asarray(monitor_labels).reshape(-1, 1),
+            dtype=torch.float32,
+            device=device,
+        )
+        if monitor_labels is not None
+        else None
+    )
+    parameters = [torch.as_tensor(value, device=device).clone() for value in initial]
+    moments = [torch.zeros_like(value) for value in parameters]
+    velocities = [torch.zeros_like(value) for value in parameters]
+    best = [value.clone() for value in parameters]
+    best_score = -np.inf
+    # sklearn MLPClassifier without early stopping stops on the training loss.
+    best_loss = np.inf
+    no_improvement = 0
+    adam_step = 0
+    sample_indices = np.arange(len(fit_indices), dtype=int)
+    batch_size = min(200, len(fit_indices))
+
+    epochs = 0
+    stopped_early = False
+    loss_curve = []
+    validation_loss_curve = []
+    with torch.no_grad():
+        for epoch in range(MAX_ITER):
+            epochs = epoch + 1
+            epoch_loss = torch.zeros((), dtype=torch.float32, device=device)
+            epoch_regularization = torch.zeros((), dtype=torch.float32, device=device)
+            sample_indices = sklearn_shuffle(
+                sample_indices, random_state=random_state
+            )
+            for offset in range(0, len(fit_indices), batch_size):
+                local = sample_indices[offset : offset + batch_size]
+                batch = torch.as_tensor(fit_indices[local], device=device)
+                xb = x[batch]
+                yb = y[batch]
+                output, hidden = _gpu_forward(torch, xb, parameters)
+                probabilities = output.clamp(1e-7, 1.0 - 1e-7)
+                epoch_loss.add_(
+                    -(
+                        yb * torch.log(probabilities)
+                        + (1.0 - yb) * torch.log1p(-probabilities)
+                    ).sum()
+                )
+                # sklearn adds 0.5*alpha*||W||^2 once per batch, before the update.
+                epoch_regularization.add_(
+                    0.5 * ALPHA * (parameters[0].square().sum() + parameters[2].square().sum())
+                )
+                delta2 = output - yb
+                count = len(local)
+                grad_w2 = (hidden.T @ delta2 + ALPHA * parameters[2]) / count
+                grad_b2 = delta2.sum(0) / count
+                delta1 = (delta2 @ parameters[2].T) * (hidden > 0)
+                grad_w1 = (xb.T @ delta1 + ALPHA * parameters[0]) / count
+                grad_b1 = delta1.sum(0) / count
+                gradients = (grad_w1, grad_b1, grad_w2, grad_b2)
+
+                adam_step += 1
+                learning_rate = (
+                    0.001
+                    * np.sqrt(1.0 - 0.999**adam_step)
+                    / (1.0 - 0.9**adam_step)
+                )
+                for index, (parameter, gradient) in enumerate(
+                    zip(parameters, gradients)
+                ):
+                    moments[index].mul_(0.9).add_(gradient, alpha=0.1)
+                    velocities[index].mul_(0.999).addcmul_(
+                        gradient, gradient, value=0.001
+                    )
+                    parameter.addcdiv_(
+                        moments[index],
+                        torch.sqrt(velocities[index]) + 1e-8,
+                        value=-float(learning_rate),
+                    )
+
+            regularization = 0.5 * ALPHA * (
+                parameters[0].square().sum() + parameters[2].square().sum()
+            )
+            loss_curve.append(
+                float(((epoch_loss + regularization) / len(fit_indices)).cpu())
+            )
+            if monitor_x is not None and monitor_y is not None:
+                monitor_probability, _ = _gpu_forward(
+                    torch, monitor_x, parameters
+                )
+                monitor_probability = monitor_probability.clamp(1e-7, 1.0 - 1e-7)
+                monitor_loss = -(
+                    monitor_y * torch.log(monitor_probability)
+                    + (1.0 - monitor_y) * torch.log1p(-monitor_probability)
+                ).mean()
+                validation_loss_curve.append(float(monitor_loss.cpu()))
+
+            if early_stopping:
+                validation = torch.as_tensor(validation_indices, device=device)
+                score = float(
+                    ((_gpu_forward(torch, x[validation], parameters)[0] > 0.5) == y[validation])
+                    .float()
+                    .mean()
+                    .cpu()
+                )
+                if score < best_score + 1e-4:
+                    no_improvement += 1
+                else:
+                    no_improvement = 0
+                if score > best_score:
+                    best_score = score
+                    best = [value.clone() for value in parameters]
+                if no_improvement > 10:
+                    stopped_early = True
+                    break
+            else:
+                # Same rule as sklearn's _update_no_improvement_count with
+                # early_stopping=False: tol=1e-4, n_iter_no_change=10.
+                training_loss = float(
+                    ((epoch_loss + epoch_regularization) / len(fit_indices)).cpu()
+                )
+                if training_loss > best_loss - 1e-4:
+                    no_improvement += 1
+                else:
+                    no_improvement = 0
+                if training_loss < best_loss:
+                    best_loss = training_loss
+                if no_improvement > 10:
+                    stopped_early = True
+                    break
+    selected_parameters = best if early_stopping else parameters
+    return {
+        "constant": None,
+        "parameters": selected_parameters,
+        "epochs": epochs,
+        "stop_reason": "early_stopping" if stopped_early else "max_iter",
+        "loss_curve": loss_curve,
+        "validation_loss_curve": validation_loss_curve,
+    }
+
+
+def _torch_train(
+    torch,
+    values,
+    targets,
+    train,
+    device,
+    seed,
+    early_stopping=True,
+    monitor=None,
+):
+    started = time.perf_counter()
+    scaler = StandardScaler().fit(values[train])
+    scaled = scaler.transform(values[train]).astype(np.float32, copy=False)
+    monitor_scaled = (
+        scaler.transform(values[monitor]).astype(np.float32, copy=False)
+        if monitor is not None
+        else None
+    )
+    models = [
+        _gpu_binary_mlp(
+            torch,
+            scaled,
+            targets[train, index],
+            device,
+            seed,
+            early_stopping=early_stopping,
+            monitor_x_scaled=monitor_scaled,
+            monitor_labels=(targets[monitor, index] if monitor is not None else None),
+        )
+        for index in range(targets.shape[1])
+    ]
+    torch.cuda.synchronize(device)
+    return {"scaler": scaler, "models": models}, time.perf_counter() - started
 
 
 def _torch_model_for_transfer(model) -> dict[str, object]:
@@ -134,7 +368,6 @@ def _gpu_configuration_worker(
 ) -> None:
     try:
         import torch
-        from codeco.benchmark.birdnet_classification_benchmark import _torch_train
 
         device = torch.device(f"cuda:{gpu}")
         torch.cuda.set_device(device)
@@ -219,39 +452,14 @@ def _utc_now() -> str:
 
 
 def _configure_logging(paths: CodecoPath, log_path: Path | None = None) -> Path:
-    log_file = log_path or paths.logs / "classify_embeddings.log"
-    if LOGGER.handlers:
-        return log_file
-    LOGGER.setLevel(logging.INFO)
-    LOGGER.propagate = False
-    terminal = TqdmLoggingHandler(sys.stdout)
-    terminal.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(terminal)
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
-    )
-    LOGGER.addHandler(file_handler)
-    return log_file
+    return configure_logging(LOGGER, log_path or paths.logs / "classify_embeddings.log")
 
 
 def _header(foundation_model: str = DEFAULT_FOUNDATION_MODEL) -> None:
-    line = "=" * 72
-    command = subprocess.list2cmdline(
-        [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:]]
-    )
-    LOGGER.info(
-        "\n%s\nCLASSIFICACAO DOS EMBEDDINGS %s\n[CMD]   %s\n%s",
-        line,
-        foundation_model.upper(),
-        command,
-        line,
-    )
+    log_header(LOGGER, f"CLASSIFICACAO DOS EMBEDDINGS {foundation_model.upper()}")
 
 
-def _section(name: str) -> None:
-    LOGGER.info("\n%s\n%s", name, "-" * 72)
+_section = partial(log_section, LOGGER)
 
 
 def _experimental_condition(codec: str) -> tuple[str, str, str, str]:
@@ -419,7 +627,6 @@ def _predict_probabilities(classifier, values: np.ndarray) -> np.ndarray:
 
 def _torch_predict_probabilities(torch, model, values, device) -> np.ndarray:
     """GPU counterpart of ``_predict_probabilities`` for the CUDA MLP."""
-    from codeco.benchmark.birdnet_classification_benchmark import _gpu_forward
 
     scaled = model["scaler"].transform(values).astype(np.float32, copy=False)
     x = torch.as_tensor(scaled, dtype=torch.float32, device=device)
@@ -839,7 +1046,7 @@ def _load_source_index(
             if not np.isfinite(sample).all():
                 raise ValueError(f"Embeddings nao finitos em {embedding_path}.")
         if foundation_model == "birdnet" and expected_rows:
-            from codeco.birdnet_embeddings import _validate_embedding_values
+            from codeco.embeddings.common import _validate_embedding_values
 
             try:
                 _validate_embedding_values(
@@ -1137,10 +1344,6 @@ def _classify_dataset(
             import torch
 
             if torch.cuda.is_available():
-                from codeco.benchmark.birdnet_classification_benchmark import (
-                    _torch_train as benchmark_torch_train,
-                )
-
                 gpu = max(
                     range(torch.cuda.device_count()),
                     key=lambda index: torch.cuda.get_device_properties(index).total_memory,
@@ -1149,7 +1352,7 @@ def _classify_dataset(
                 torch.cuda.set_device(torch_device)
                 torch.backends.cuda.matmul.allow_tf32 = False
                 torch_module = torch
-                torch_train = benchmark_torch_train
+                torch_train = _torch_train
                 LOGGER.info(
                     "Backend: PyTorch/CUDA | GPU %d: %s.",
                     gpu,
@@ -1918,51 +2121,3 @@ def run(
         )
     LOGGER.info("Tempo total: %.2f s", time.perf_counter() - started)
     return outputs
-
-
-def _parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Classifica embeddings existentes sem reprocessar audio."
-    )
-    parser.add_argument("--datasets", nargs="+")
-    parser.add_argument("--head", choices=("linear", "mlp"), default="mlp")
-    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    parser.add_argument("--embeddings-index", type=Path)
-    parser.add_argument("--checkpoint", type=Path)
-    parser.add_argument("--force", action="store_true")
-    parser.add_argument(
-        "--no-early-stopping",
-        action="store_true",
-        help="Treina o MLP pelas 300 epocas completas, sem parada antecipada.",
-    )
-    parser.add_argument(
-        "--plot-training-curves",
-        action="store_true",
-        help="Salva curvas de loss de treino e validacao em results/graphs.",
-    )
-    return parser.parse_args()
-
-
-def main() -> None:
-    arguments = _parse_arguments()
-    run(
-        datasets=arguments.datasets,
-        head=arguments.head,
-        seed=arguments.seed,
-        embeddings_index=arguments.embeddings_index,
-        checkpoint_path=arguments.checkpoint,
-        force=arguments.force,
-        early_stopping=not arguments.no_early_stopping,
-        plot_training_curves=arguments.plot_training_curves,
-    )
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        LOGGER.error("Classificacao interrompida pelo usuario.")
-        raise SystemExit(130) from None
-    except Exception:
-        LOGGER.exception("Falha na classificacao dos embeddings.")
-        raise SystemExit(1) from None

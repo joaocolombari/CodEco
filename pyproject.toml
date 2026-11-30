@@ -40,3 +40,8 @@ packages = ["src/codeco"]
 [tool.codeco.environment]
 uv-version = "0.13.8"
 
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+]
+

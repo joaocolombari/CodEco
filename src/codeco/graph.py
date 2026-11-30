@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
-import subprocess
-import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -17,38 +17,21 @@ from tqdm import tqdm
 
 from codeco.analyze import PLOT_INDICES, index_preservation_summary, load_metrics
 from codeco.codeco_path import CodecoPath
-from codeco.prepare_table import TqdmLoggingHandler, load_standalone_examples
+from codeco.prepare_table import load_standalone_examples
+from codeco.shared import configure_logging, log_header, log_section
 
 
 LOGGER = logging.getLogger("codeco.graph")
 
 
 def _configure_logging(paths: CodecoPath, log_path: Path | None = None) -> Path:
-    log = log_path or paths.logs / "graph.log"
-    if LOGGER.handlers:
-        return log
-    LOGGER.setLevel(logging.INFO)
-    LOGGER.propagate = False
-    terminal = TqdmLoggingHandler(sys.stdout)
-    terminal.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(terminal)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    file = logging.FileHandler(log, encoding="utf-8")
-    file.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-    LOGGER.addHandler(file)
-    return log
+    return configure_logging(LOGGER, log_path or paths.logs / "graph.log")
 
 
-def _header() -> None:
-    line = "=" * 72
-    command = subprocess.list2cmdline(
-        [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:]]
-    )
-    LOGGER.info("\n%s\nGRAFICOS FINAIS\n[CMD]   %s\n%s", line, command, line)
+_header = partial(log_header, LOGGER, "GRAFICOS FINAIS")
 
 
-def _section(title: str) -> None:
-    LOGGER.info("\n%s\n%s", title, "-" * 72)
+_section = partial(log_section, LOGGER)
 
 
 def _save_figure(figure: object, output: Path, **kwargs: object) -> None:
@@ -107,8 +90,8 @@ def _corpus_figures(paths: CodecoPath, plt, output_directory: Path) -> list[Path
         ax.bar(range(len(dist)), dist["windows"], color="#3b7d5b")
         ax.set_yscale("log")
         ax.set_title(f"{corpus}: {len(dist)} classes")
-        ax.set_ylabel("janelas (log)")
-        ax.set_xlabel("classes ordenadas por frequência")
+        ax.set_ylabel("windows (log)")
+        ax.set_xlabel("classes sorted by frequency")
     fig.tight_layout()
     output = output_directory / "natural_class_distributions.png"
     _save_figure(fig, output, dpi=180, bbox_inches="tight")
@@ -134,8 +117,8 @@ def _corpus_figures(paths: CodecoPath, plt, output_directory: Path) -> list[Path
     for corpus, group in sensitivity.groupby("corpus"):
         axes[0].plot(group.k_sigma, group.classes, "o-", label=corpus)
         axes[1].plot(group.k_sigma, group.cutoff, "o-", label=corpus)
-    axes[0].set(xlabel="k σ", ylabel="classes selecionadas", title="Número de classes")
-    axes[1].set(xlabel="k σ", ylabel="janelas mínimas no treino", title="Limiar de suporte")
+    axes[0].set(xlabel="k σ", ylabel="selected classes", title="Number of classes")
+    axes[1].set(xlabel="k σ", ylabel="minimum training windows", title="Support threshold")
     axes[1].set_yscale("log")
     for ax in axes:
         ax.legend()
@@ -158,10 +141,10 @@ def _corpus_figures(paths: CodecoPath, plt, output_directory: Path) -> list[Path
     for ax, (corpus, table) in zip(axes, selection_tables.items()):
         colors = table.selected.map({True: "#2b8c5a", False: "#b8b8b8"})
         ax.bar(range(len(table)), table.windows, color=colors)
-        ax.axhline(table.count_cutoff.iloc[0], color="#a33", linestyle="--", label="limiar")
+        ax.axhline(table.count_cutoff.iloc[0], color="#a33", linestyle="--", label="threshold")
         ax.set_yscale("log")
-        ax.set_title(f"{corpus}: {int(table.selected.sum())} classes selecionadas")
-        ax.set_ylabel("janelas de treino (log)")
+        ax.set_title(f"{corpus}: {int(table.selected.sum())} selected classes")
+        ax.set_ylabel("training windows (log)")
         ax.legend()
     fig.tight_layout()
     output = output_directory / "selected_class_distributions.png"
@@ -183,7 +166,7 @@ def _perch_padding_figure(plt, output_directory: Path) -> Path:
     plt.plot(t, perch, color="#356a8a")
     plt.axvspan(0, padding, color="#ccc", alpha=.5, label="padding")
     plt.axvspan(PROTOCOL.perch_seconds - padding, PROTOCOL.perch_seconds, color="#ccc", alpha=.5)
-    plt.xlabel("tempo (s)"); plt.ylabel("amplitude"); plt.title("Adaptador Perch: 4 s + padding simétrico")
+    plt.xlabel("time (s)"); plt.ylabel("amplitude"); plt.title("Perch adapter: 4 s + symmetric padding")
     plt.legend(); plt.tight_layout()
     output = output_directory / "perch_padding.png"
     _save_figure(fig, output, dpi=160, bbox_inches="tight")
@@ -202,7 +185,7 @@ def _payload_distortion_figure(lossy: pd.DataFrame, plt, output_directory: Path)
         ax.plot(group.bitrate_kbps_mean, group.mel_ssim_mean, "o-",
                 label=f"{dataset} — {codec}")
     ax.set_xscale("log")
-    ax.set(xlabel="bitrate efetivo médio (kbit/s)", ylabel="SSIM log-Mel médio")
+    ax.set(xlabel="mean effective bitrate (kbit/s)", ylabel="mean log-Mel SSIM")
     ax.grid(True, which="both", alpha=0.25)
     ax.legend(fontsize=7)
     fig.tight_layout()
@@ -242,15 +225,15 @@ def _index_preservation_figures(
             np.ma.masked_invalid(nmae_matrix.to_numpy(float)), aspect="auto",
             cmap="viridis", vmin=0, vmax=nmae_limit,
         )
-        for axis, title in zip(axes, ("CCC (maior é melhor)", "MAE normalizado (menor é melhor)")):
+        for axis, title in zip(axes, ("CCC (higher is better)", "Normalized MAE (lower is better)")):
             axis.set_title(title)
             axis.set_xticks(range(len(preferred_order)), [name.removeprefix("idx_") for name in preferred_order], rotation=45, ha="right")
             axis.set_yticks(range(len(ccc_matrix.index)), ccc_matrix.index, fontsize=7)
-            axis.set_xlabel("índice ecoacústico")
-        axes[0].set_ylabel("codec | configuração")
+            axis.set_xlabel("ecoacoustic index")
+        axes[0].set_ylabel("codec | setting")
         fig.colorbar(ccc_image, ax=axes[0], shrink=0.8)
-        fig.colorbar(nmae_image, ax=axes[1], shrink=0.8, label=f"escala visual até P95 = {nmae_limit:.3g}")
-        fig.suptitle(f"Preservação dos índices — {dataset}")
+        fig.colorbar(nmae_image, ax=axes[1], shrink=0.8, label=f"color scale capped at P95 = {nmae_limit:.3g}")
+        fig.suptitle(f"Index preservation — {dataset}")
         output = output_directory / f"index_preservation_heatmap_{dataset}.png"
         _save_figure(fig, output, dpi=160, bbox_inches="tight")
         plt.close(fig)
@@ -290,26 +273,119 @@ def _index_preservation_figures(
                     & (index_summary["index"] == scatter_index)
                 ]
                 if metrics_row.empty:
-                    metric_label = "CCC/MAE-n indisponíveis"
+                    metric_label = "CCC/nMAE unavailable"
                 else:
                     metric = metrics_row.iloc[0]
-                    metric_label = f"CCC={metric.ccc:.3f} | MAE-n={metric.normalized_mae:.3f}"
+                    metric_label = f"CCC={metric.ccc:.3f} | nMAE={metric.normalized_mae:.3f}"
                 axis.set_title(
                     f"{condition.codec} | {condition.setting}\n"
                     f"{condition.bitrate_kbps_mean:.1f} kbit/s | {metric_label}",
                     fontsize=7.5,
                 )
-                axis.set_xlabel("referência")
-                axis.set_ylabel("reconstruído")
+                axis.set_xlabel("reference")
+                axis.set_ylabel("reconstructed")
                 axis.grid(True, alpha=0.2)
             for axis in axes.ravel()[len(panels):]:
                 axis.set_visible(False)
-            fig.suptitle(f"{dataset} — {scatter_index} — todas as condições", fontsize=12)
+            fig.suptitle(f"{dataset} — {scatter_index} — all conditions", fontsize=12)
             fig.tight_layout()
             output = output_directory / f"index_scatter_{dataset}_{scatter_index}.png"
             _save_figure(fig, output, dpi=160, bbox_inches="tight")
             plt.close(fig)
             outputs.append(output)
+    return outputs
+
+
+CODEC_STYLE = {
+    # codec: (label, colour, marker)
+    "mp3": ("MP3", "#9467bd", "o"),
+    "aac": ("AAC", "#1f77b4", "s"),
+    "opus": ("Opus", "#8c564b", "^"),
+    "lc3": ("LC3", "#d62728", "D"),
+    "encodec": ("EnCodec", "#ff7f0e", "v"),
+}
+DATASET_TITLE = {"ecosoundset": "ECOSoundSet", "pteroset_ppa1": "PPA1"}
+MODEL_TITLE = {"birdnet": "BirdNET", "perch": "Perch"}
+
+
+def _f1_vs_bitrate_figure(
+    paths,
+    plt,
+    output_directory: Path,
+    head: str = "mlp",
+    protocol: str = "train_orig_test_comp",
+    margin: float = 0.02,
+    file_stem: str = "f1_vs_bitrate",
+) -> list[Path]:
+    """Delta macro-F1 against effective bitrate, one panel per corpus and extractor.
+
+    Filled markers: lower 95 % bootstrap bound of delta macro-F1 >= -margin
+    (column ``f1_noninferior_margin_0_02``, which is computed with margin 0.02;
+    ``margin`` only draws the dashed reference line). Open markers: not demonstrated.
+    The lossless FLAC point and the ``baseline`` rows are not plotted.
+    """
+    classification = pd.read_csv(paths.tables / "classification_noninferiority.csv")
+    rate = pd.read_csv(paths.tables / "rate_distortion.csv")
+    selected = classification[
+        (classification["head"] == head)
+        & (classification["protocol"] == protocol)
+        & (~classification["codec"].isin(["baseline", "flac"]))
+    ].merge(
+        rate[["dataset", "codec", "setting", "bitrate_kbps"]],
+        on=["dataset", "codec", "setting"],
+        how="left",
+        validate="many_to_one",
+    )
+    if selected["bitrate_kbps"].isna().any():
+        raise ValueError("Algumas condicoes de classificacao nao tem bitrate em rate_distortion.csv.")
+
+    datasets = [d for d in DATASET_TITLE if d in set(selected["dataset"])]
+    models = [m for m in MODEL_TITLE if m in set(selected["foundation_model"])]
+    figure, axes = plt.subplots(
+        len(datasets), len(models),
+        figsize=(4.5 * len(models), 3.3 * len(datasets)),
+        sharex=True, sharey=True, squeeze=False,
+    )
+    for row, dataset in enumerate(datasets):
+        for column, model in enumerate(models):
+            axis = axes[row, column]
+            panel = selected[(selected["dataset"] == dataset) & (selected["foundation_model"] == model)]
+            for codec, (label, colour, marker) in CODEC_STYLE.items():
+                curve = panel[panel["codec"] == codec].sort_values("bitrate_kbps")
+                if curve.empty:
+                    continue
+                demonstrated = curve["f1_noninferior_margin_0_02"].astype(bool).to_numpy()
+                x = curve["bitrate_kbps"].to_numpy()
+                y = curve["delta_f1_macro"].to_numpy()
+                axis.plot(x, y, "-", color=colour, lw=1, alpha=0.7)
+                axis.scatter(x[demonstrated], y[demonstrated], marker=marker, facecolor=colour,
+                             edgecolor="k", s=40, zorder=3, label=label)
+                axis.scatter(x[~demonstrated], y[~demonstrated], marker=marker, facecolor="white",
+                             edgecolor=colour, s=40, zorder=3)
+            axis.axhline(-margin, ls="--", c="gray", lw=0.8)
+            axis.axhline(0.0, c="k", lw=0.5)
+            axis.set_xscale("log")
+            axis.grid(alpha=0.3)
+            axis.set_title(f"{DATASET_TITLE[dataset]} · {MODEL_TITLE[model]}", fontsize=10)
+    for axis in axes[-1]:
+        axis.set_xlabel("Effective bitrate (kbit/s)")
+    for axis in axes[:, 0]:
+        axis.set_ylabel("Δ macro-F1 vs. uncompressed")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False,
+                  fontsize=9, bbox_to_anchor=(0.5, 0.035))
+    figure.text(0.5, 0.008,
+                f"Filled: lower 95% CI bound of Δ macro-F1 ≥ −{margin} (non-inferior); open: not demonstrated. "
+                f"Dashed line: margin −{margin}.", ha="center", fontsize=7.5)
+    figure.tight_layout(rect=(0, 0.09, 1, 1))
+    outputs = []
+    png = output_directory / f"{file_stem}_{head}_{protocol}.png"
+    _save_figure(figure, png, dpi=200)
+    outputs.append(png)
+    pdf = png.with_suffix(".pdf")
+    figure.savefig(pdf)
+    outputs.append(pdf)
+    plt.close(figure)
     return outputs
 
 
@@ -349,7 +425,7 @@ def run(
     LOGGER.info("Datasets: %s", ", ".join(datasets))
     LOGGER.info("Indices: %s", ", ".join(selected_indices))
     total = len(datasets) * len(selected_indices) + rate_distortion["dataset"].nunique()
-    total += 3 + 1 + 1 + len(datasets) * (1 + len(indices))
+    total += 3 + 1 + 1 + len(datasets) * (1 + len(indices)) + 4
     progress = tqdm(total=total, desc="graficos", unit="grafico", dynamic_ncols=True)
     try:
         for dataset, dataset_group in paired.groupby("dataset"):
@@ -401,6 +477,8 @@ def run(
             [_perch_padding_figure(plt, output_directory)],
             [_payload_distortion_figure(lossy, plt, output_directory)],
             _index_preservation_figures(paired, list(indices), plt, output_directory),
+            _f1_vs_bitrate_figure(paths, plt, output_directory),
+            _f1_vs_bitrate_figure(paths, plt, output_directory, protocol="train_comp_test_comp"),
         ):
             outputs.extend(figures)
             progress.update(len(figures))
@@ -415,6 +493,15 @@ def run(
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Gera os graficos finais.")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Executa o fluxo de teste em data/tests/graph.",
+    )
+    if not parser.parse_args().test:
+        run()
+        return
     paths = CodecoPath.discover()
     analyze_directory = paths.tests / "analyze"
     graph_directory = paths.tests / "graph"

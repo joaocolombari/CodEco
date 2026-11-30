@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import logging
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
@@ -26,6 +27,7 @@ import pyarrow.parquet as parquet
 from tqdm import tqdm
 
 from codeco.codeco_path import CodecoPath
+from codeco.shared import configure_logging, log_header, log_section
 from codeco.protocol import PROTOCOL
 from codeco.corpora import (
     CORPUS_MANIFESTS,
@@ -125,45 +127,18 @@ def load_pcm_clip(pcm_file: str | Path, pcm_row: int) -> np.ndarray:
     return np.asarray(mapped[pcm_row], dtype=np.float32) / 32768.0
 
 
-class TqdmLoggingHandler(logging.StreamHandler):
-    """Write log records without corrupting active progress bars."""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            tqdm.write(self.format(record), file=self.stream)
-        except Exception:
-            self.handleError(record)
-
-
 def _configure_logging(paths: CodecoPath) -> tuple[Path, bool]:
-    if LOGGER.handlers:
-        return paths.logs / "prepare_table.log", False
-    LOGGER.setLevel(logging.INFO)
-    LOGGER.propagate = False
-    terminal = TqdmLoggingHandler(sys.stdout)
-    terminal.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(terminal)
-
-    created = not paths.logs.is_dir()
-    paths.logs.mkdir(parents=True, exist_ok=True)
     log_file = paths.logs / "prepare_table.log"
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
-    )
-    LOGGER.addHandler(file_handler)
-    return log_file, created
+    if LOGGER.handlers:
+        return log_file, False
+    created = not paths.logs.is_dir()
+    return configure_logging(LOGGER, log_file), created
 
 
-def _pipeline_header(name: str) -> None:
-    line = "=" * 72
-    script = str(Path(sys.argv[0]).resolve())
-    command = subprocess.list2cmdline([sys.executable, script, *sys.argv[1:]])
-    LOGGER.info("\n%s\n%s\n[CMD]   %s\n%s", line, name, command, line)
+_pipeline_header = partial(log_header, LOGGER)
 
 
-def _section(name: str) -> None:
-    LOGGER.info("\n%s\n%s", name, "-" * 72)
+_section = partial(log_section, LOGGER)
 
 
 def _manifest_sha256(path: Path) -> str:
@@ -997,6 +972,40 @@ def prepare_baseline() -> BaselineState:
     )
 
 
+def load_baseline() -> BaselineState:
+    """Load the baseline written by ``prepare_baseline`` without rebuilding it."""
+    paths = CodecoPath.discover()
+    manifest_sha256 = _source_definition_sha256(paths)
+    cache_file = _cache_path(paths)
+    table, error, _ = _read_cache(cache_file, manifest_sha256, paths)
+    if table is None:
+        raise FileNotFoundError(
+            f"Tabela de clipes indisponivel em {cache_file} ({error}). "
+            "Execute `uv run -m codeco.prepare_table` antes."
+        )
+    records = _pcm_records(table)
+    pcm_index, error, _ = _read_pcm_cache(
+        paths.baseline_pcm,
+        _pcm_expected_index(records),
+        _pcm_expected_metadata(records, manifest_sha256, paths),
+    )
+    if pcm_index is None:
+        raise FileNotFoundError(
+            f"Cache PCM da baseline indisponivel em {paths.baseline_pcm} ({error}). "
+            "Execute `uv run -m codeco.prepare_table` antes."
+        )
+    return BaselineState(
+        table=table,
+        cache_file=cache_file,
+        manifest_sha256=manifest_sha256,
+        sample_rate=SAMPLE_RATE,
+        clip_seconds=CLIP_SECONDS,
+        bit_depth=BIT_DEPTH,
+        pcm_cache_dir=paths.baseline_pcm,
+        pcm_index=pcm_index,
+    )
+
+
 def load_standalone_examples() -> BaselineState:
     """Load the fixed, balanced examples without executing earlier stages."""
     paths = CodecoPath.discover()
@@ -1129,8 +1138,15 @@ def prepare_table(
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Prepara a baseline canonica de clipes.")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Carrega os exemplos fixos de config/standalone-examples.json.",
+    )
+    arguments = parser.parse_args()
     try:
-        result = prepare_baseline()
+        result = load_standalone_examples() if arguments.test else prepare_baseline()
         print(result.table)
     except KeyboardInterrupt:
         raise SystemExit(130) from None

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import multiprocessing
 import os
-import subprocess
-import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +19,8 @@ from scipy.stats import pearsonr, spearmanr
 from sklearn.metrics import balanced_accuracy_score, f1_score
 
 from codeco.codeco_path import CodecoPath
-from codeco.prepare_table import TqdmLoggingHandler, load_standalone_examples
+from codeco.prepare_table import load_standalone_examples
+from codeco.shared import configure_logging, log_header, log_section
 
 
 PLOT_INDICES = (
@@ -197,31 +198,13 @@ def _classification_bootstrap_task(arguments: tuple) -> dict[str, float]:
 
 
 def _configure_logging(paths: CodecoPath, log_path: Path | None = None) -> Path:
-    log = log_path or paths.logs / "analyze.log"
-    if LOGGER.handlers:
-        return log
-    LOGGER.setLevel(logging.INFO)
-    LOGGER.propagate = False
-    terminal = TqdmLoggingHandler(sys.stdout)
-    terminal.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(terminal)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    file = logging.FileHandler(log, encoding="utf-8")
-    file.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-    LOGGER.addHandler(file)
-    return log
+    return configure_logging(LOGGER, log_path or paths.logs / "analyze.log")
 
 
-def _header() -> None:
-    line = "=" * 72
-    command = subprocess.list2cmdline(
-        [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:]]
-    )
-    LOGGER.info("\n%s\nANALISE ESTATISTICA FINAL\n[CMD]   %s\n%s", line, command, line)
+_header = partial(log_header, LOGGER, "ANALISE ESTATISTICA FINAL")
 
 
-def _section(title: str) -> None:
-    LOGGER.info("\n%s\n%s", title, "-" * 72)
+_section = partial(log_section, LOGGER)
 
 
 def _write_csv(table: pd.DataFrame, output: Path) -> None:
@@ -745,6 +728,15 @@ def run(
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Analise estatistica final das metricas de codec.")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Executa o fluxo de teste em data/tests/analyze.",
+    )
+    if not parser.parse_args().test:
+        run()
+        return
     paths = CodecoPath.discover()
     test_directory = paths.tests / "analyze"
     examples = load_standalone_examples().table.select(

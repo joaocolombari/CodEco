@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import platform
@@ -728,6 +729,13 @@ def virtual_env() -> EnvironmentState:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Valida o ambiente de execucao.")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Mesmo fluxo real: o ambiente e sempre validado.",
+    )
+    parser.parse_args()
     try:
         state = virtual_env()
         print(f"Ambiente virtual ativo: {state.virtual_environment}")

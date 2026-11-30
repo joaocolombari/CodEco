@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import math
@@ -12,26 +11,22 @@ import os
 import queue
 import shutil
 import sqlite3
-import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 import pandas as pd
 import psutil
-import soundfile as sf
 from tqdm import tqdm
 
-from codeco.acoustic_indices import VERSION as ACOUSTIC_INDICES_VERSION
-from codeco.acoustic_indices import acoustic_indices_v1
+from codeco.metrics import ACOUSTIC_INDICES_VERSION
 from codeco.alignment import normalized_cross_correlation_align
 from codeco.codeco_path import CodecoPath
 from codeco.environment import EnvironmentState, configure_model_environment
@@ -41,17 +36,33 @@ from codeco.prepare_table import (
     CLIP_SECONDS,
     SAMPLE_RATE,
     BaselineState,
-    TqdmLoggingHandler,
-    load_pcm_clip,
     load_standalone_examples,
+)
+from codeco.shared import (
+    EvaluationTask,
+    _baseline_result,
+    _build_tasks as build_evaluation_tasks,
+    _load_task_clip,
+    CLIP_SAMPLES,
+    MAX_LAG,
+    _clear_checkpoint_run,
+    _export_csv,
+    _prepare_checkpoint,
+    configure_logging,
+    log_header,
+    log_section,
+    _connect_checkpoint,
+    _physical_cores,
+    _resource_snapshot,
+    _select_clips,
+    _sha256_json,
+    _utc_now,
 )
 
 
 PHASE = "encodec_metrics"
 IMPLEMENTATION_VERSION = "1"
 MODEL_NAME = codec_config()["encodec"]["model"]
-CLIP_SAMPLES = round(SAMPLE_RATE * CLIP_SECONDS)
-MAX_LAG = 4096
 CHECKPOINT_SIZE = 64
 METRIC_QUEUE_SIZE = 64
 MAX_ATTEMPTS = 3
@@ -71,27 +82,14 @@ class EncodecCondition:
     bandwidth_kbps: float | None
 
 
-@dataclass(frozen=True)
-class EvaluationTask:
-    ordinal: int
-    dataset: str
-    clip_id: str
-    path: str
-    start: float
-    codec: str
-    setting: str
+@dataclass(frozen=True, kw_only=True)
+class EncodecTask(EvaluationTask):
     bandwidth_kbps: float | None
-    pcm_file: str | None = None
-    pcm_row: int | None = None
-
-    @property
-    def key(self) -> tuple[str, str, str, str]:
-        return self.dataset, self.clip_id, self.codec, self.setting
 
 
 @dataclass(frozen=True)
 class MetricWork:
-    task: EvaluationTask
+    task: EncodecTask
     reference: np.ndarray | None = None
     decoded: np.ndarray | None = None
     nbytes: int | None = None
@@ -102,7 +100,7 @@ class MetricWork:
 
 @dataclass(frozen=True)
 class MetricOutcome:
-    task: EvaluationTask
+    task: EncodecTask
     attempts: int
     result: dict[str, object] | None
     error: str | None
@@ -127,50 +125,15 @@ CONDITIONS = tuple(
     for bitrate in _ENCODEC_CONFIG["bitrates_kbps"]
 )
 
-RESULT_COLUMNS = (
-    "dataset", "clip_id", "codec", "setting", "nbytes", "bitrate_kbps",
-    "compression_ratio", "lag", "lag_samples", "lag_seconds", "alignment_score",
-    "snr_db", "mel_mae_db", "mel_rmse_db", "raw_snr_db", "raw_mel_rmse_db",
-    "mel_ssim", "mel_cosine", "idx_ACI", "idx_ADI", "idx_AEI", "idx_Ht",
-    "idx_Hf", "idx_H", "idx_BIO_2_24", "idx_BIO_2_8", "idx_NDSI_CLASSIC",
-    "idx_NDSI_EXTENDED",
-)
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
 
 def _configure_logging(paths: CodecoPath, log_path: Path | None = None) -> Path:
-    log_file = log_path or paths.logs / "encodec.log"
-    if not LOGGER.handlers:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        terminal = TqdmLoggingHandler(sys.stdout)
-        terminal.setFormatter(logging.Formatter("%(message)s"))
-        persistent = logging.FileHandler(log_file, encoding="utf-8")
-        persistent.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-        LOGGER.addHandler(terminal)
-        LOGGER.addHandler(persistent)
-        LOGGER.setLevel(logging.INFO)
-        LOGGER.propagate = False
-    return log_file
+    return configure_logging(LOGGER, log_path or paths.logs / "encodec.log")
 
 
-def _header() -> None:
-    line = "=" * 72
-    command = subprocess.list2cmdline(
-        [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:]]
-    )
-    LOGGER.info(
-        "\n%s\nCOMPRESSAO ENCODEC + RECONSTRUCAO + METRICAS\n[CMD]   %s\n%s",
-        line,
-        command,
-        line,
-    )
+_header = partial(log_header, LOGGER, "COMPRESSAO ENCODEC + RECONSTRUCAO + METRICAS")
 
 
-def _section(title: str) -> None:
-    LOGGER.info("\n%s\n%s", title, "-" * 72)
+_section = partial(log_section, LOGGER)
 
 
 def _log_table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> None:
@@ -185,93 +148,6 @@ def _log_table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> None
     LOGGER.info("  ".join("-" * width for width in widths))
     for row in values:
         LOGGER.info("  ".join(value.ljust(widths[index]) for index, value in enumerate(row)))
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def _sha256_json(value: object) -> str:
-    encoded = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _physical_cores() -> int:
-    return max(1, psutil.cpu_count(logical=False) or 1)
-
-
-def _load_clip(path: str, start: float) -> np.ndarray:
-    audio_path = Path(path)
-    if not audio_path.is_file():
-        raise FileNotFoundError(f"Audio nao encontrado: {audio_path}")
-    info = sf.info(str(audio_path))
-    audio, _ = sf.read(
-        audio_path,
-        start=round(start * info.samplerate),
-        frames=round(CLIP_SECONDS * info.samplerate),
-        dtype="float32",
-        always_2d=False,
-    )
-    if audio.ndim > 1:
-        audio = audio.mean(axis=1)
-    if info.samplerate != SAMPLE_RATE:
-        import soxr
-
-        audio = soxr.resample(audio, info.samplerate, SAMPLE_RATE, quality="HQ")
-    if len(audio) != CLIP_SAMPLES:
-        raise ValueError(
-            f"Esperadas {CLIP_SAMPLES} amostras; recebidas {len(audio)} de {audio_path}."
-        )
-    audio = np.round(np.clip(audio, -1.0, 1.0) * 32767.0) / 32768.0
-    return audio.astype(np.float32)
-
-
-def _load_task_clip(task: EvaluationTask) -> np.ndarray:
-    if task.pcm_file is None and task.pcm_row is None:
-        return _load_clip(task.path, task.start)
-    if task.pcm_file is None or task.pcm_row is None:
-        raise RuntimeError(
-            f"Referencia PCM incompleta para {task.dataset}/{task.clip_id}."
-        )
-    return load_pcm_clip(task.pcm_file, task.pcm_row)
-
-
-def _align_to_reference(reference: np.ndarray, decoded: np.ndarray) -> tuple[np.ndarray, int]:
-    result = normalized_cross_correlation_align(reference, decoded, MAX_LAG)
-    return result.audio, result.lag_samples
-
-
-def _baseline_result(task: EvaluationTask, audio: np.ndarray) -> dict[str, object]:
-    return {
-        "dataset": task.dataset,
-        "clip_id": task.clip_id,
-        "codec": task.codec,
-        "setting": task.setting,
-        "nbytes": audio.size * BIT_DEPTH // 8,
-        "bitrate_kbps": audio.size * BIT_DEPTH / CLIP_SECONDS / 1000,
-        "compression_ratio": 1.0,
-        "lag": 0,
-        "lag_samples": 0,
-        "lag_seconds": 0.0,
-        "alignment_score": 1.0,
-        "snr_db": float("inf"),
-        "mel_mae_db": 0.0,
-        "mel_rmse_db": 0.0,
-        "mel_ssim": 1.0,
-        "mel_cosine": 1.0,
-        "raw_snr_db": float("inf"),
-        "raw_mel_rmse_db": 0.0,
-        **acoustic_indices_v1(audio),
-    }
 
 
 def _metric_worker(work: MetricWork) -> MetricOutcome:
@@ -349,10 +225,10 @@ def _encodec_chunk(
     model: object,
     torch_module: object,
     device: object,
-    tasks: list[EvaluationTask],
+    tasks: list[EncodecTask],
     codebook_bits: int,
     channels: int,
-) -> tuple[list[tuple[EvaluationTask, np.ndarray, np.ndarray, int]], dict[str, float]]:
+) -> tuple[list[tuple[EncodecTask, np.ndarray, np.ndarray, int]], dict[str, float]]:
     references = [_load_task_clip(task) for task in tasks]
     batch = np.stack(references)
     input_values = torch_module.from_numpy(batch)[:, None, :]
@@ -412,13 +288,13 @@ def _gpu_process_job(
     model: object,
     torch_module: object,
     device: object,
-    tasks: list[EvaluationTask],
+    tasks: list[EncodecTask],
     requested_batch_size: int,
     memory_fraction: float,
     codebook_bits: int,
     channels: int,
 ) -> tuple[
-    list[tuple[EvaluationTask, np.ndarray, int, int]],
+    list[tuple[EncodecTask, np.ndarray, int, int]],
     int,
     dict[str, object],
 ]:
@@ -503,8 +379,8 @@ def _write_spool_batch(
     spool: Path,
     device_index: int,
     work_id: int,
-    items: Sequence[tuple[EvaluationTask, np.ndarray, int, int]],
-) -> tuple[Path, list[tuple[EvaluationTask, int, int, int]], int]:
+    items: Sequence[tuple[EncodecTask, np.ndarray, int, int]],
+) -> tuple[Path, list[tuple[EncodecTask, int, int, int]], int]:
     decoded_batch = np.stack([item[1] for item in items])
     spool_path = spool / f"gpu-{device_index}-work-{work_id}.npy"
     temporary_path = spool / f".{spool_path.name}.tmp"
@@ -618,197 +494,13 @@ def _gpu_worker(
             )
 
 
-def _select_clips(
-    baseline: BaselineState,
-    datasets: Sequence[str] | None,
-    max_per_dataset: int | None,
-    seed: int,
-    split: str | None = None,
-) -> pd.DataFrame:
-    table = baseline.table.to_pandas()
-    if datasets is not None:
-        table = table[table["dataset"].isin(datasets)].copy()
-    if split is not None:
-        table = table[table["split"] == split].copy()
-    selected = table[table["audio_available"].astype(bool)].copy()
-    if selected.empty:
-        raise ValueError("Nenhum clipe disponivel.")
-    groups = []
-    for _, group in selected.groupby("dataset", sort=False):
-        if max_per_dataset is not None and len(group) > max_per_dataset:
-            group = group.sample(max_per_dataset, random_state=seed)
-        groups.append(group.sort_values("clip_id"))
-    result = pd.concat(groups, ignore_index=True)
-    if baseline.pcm_index is None:
-        result["pcm_file"] = None
-        result["pcm_row"] = None
-        return result
-    if baseline.pcm_cache_dir is None:
-        raise RuntimeError("Baseline possui indice PCM, mas nao possui diretorio do cache.")
-
-    pcm_index = baseline.pcm_index.to_pandas()[
-        ["dataset", "clip_id", "pcm_file", "pcm_row"]
-    ].copy()
-    if pcm_index.duplicated(["dataset", "clip_id"]).any():
-        raise RuntimeError("Indice PCM possui chaves dataset/clip_id duplicadas.")
-    pcm_index["pcm_file"] = pcm_index["pcm_file"].map(
-        lambda value: str(baseline.pcm_cache_dir / str(value))
+def _build_tasks(clips: pd.DataFrame) -> list[EncodecTask]:
+    return build_evaluation_tasks(
+        clips,
+        CONDITIONS,
+        EncodecTask,
+        lambda condition: {"bandwidth_kbps": condition.bandwidth_kbps},
     )
-    result = result.merge(
-        pcm_index,
-        on=["dataset", "clip_id"],
-        how="left",
-        sort=False,
-        validate="one_to_one",
-    )
-    missing = result["pcm_file"].isna() | result["pcm_row"].isna()
-    if missing.any():
-        preview = ", ".join(
-            f"{row.dataset}/{row.clip_id}"
-            for row in result.loc[missing, ["dataset", "clip_id"]]
-            .head(10)
-            .itertuples(index=False)
-        )
-        raise RuntimeError(
-            f"{int(missing.sum())} clipes selecionados nao constam no cache PCM: {preview}"
-        )
-    result["pcm_row"] = result["pcm_row"].astype(int)
-    return result
-
-
-def _build_tasks(clips: pd.DataFrame) -> list[EvaluationTask]:
-    tasks = []
-    ordinal = 0
-    for dataset, dataset_clips in clips.groupby("dataset", sort=False):
-        for condition in CONDITIONS:
-            for row in dataset_clips.itertuples(index=False):
-                tasks.append(
-                    EvaluationTask(
-                        ordinal=ordinal,
-                        dataset=str(dataset),
-                        clip_id=str(row.clip_id),
-                        path=str(row.path),
-                        start=float(row.start),
-                        codec=condition.codec,
-                        setting=condition.setting,
-                        bandwidth_kbps=condition.bandwidth_kbps,
-                        pcm_file=(
-                            None if pd.isna(row.pcm_file) else str(row.pcm_file)
-                        ),
-                        pcm_row=(
-                            None if pd.isna(row.pcm_row) else int(row.pcm_row)
-                        ),
-                    )
-                )
-                ordinal += 1
-    return tasks
-
-
-def _connect_checkpoint(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=60.0)
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA synchronous=NORMAL")
-    connection.execute("PRAGMA busy_timeout=60000")
-    connection.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS runs (
-            phase TEXT NOT NULL,
-            fingerprint TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            status TEXT NOT NULL,
-            total_tasks INTEGER NOT NULL,
-            completed_tasks INTEGER NOT NULL DEFAULT 0,
-            metadata_json TEXT NOT NULL,
-            PRIMARY KEY (phase, fingerprint)
-        );
-        CREATE TABLE IF NOT EXISTS tasks (
-            phase TEXT NOT NULL,
-            fingerprint TEXT NOT NULL,
-            ordinal INTEGER NOT NULL,
-            dataset TEXT NOT NULL,
-            clip_id TEXT NOT NULL,
-            codec TEXT NOT NULL,
-            setting TEXT NOT NULL,
-            status TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            result_json TEXT,
-            error TEXT,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (phase, fingerprint, dataset, clip_id, codec, setting),
-            FOREIGN KEY (phase, fingerprint) REFERENCES runs (phase, fingerprint)
-        );
-        CREATE INDEX IF NOT EXISTS idx_tasks_run_status
-            ON tasks (phase, fingerprint, status, ordinal);
-        """
-    )
-    return connection
-
-
-def _prepare_checkpoint(
-    connection: sqlite3.Connection,
-    fingerprint: str,
-    metadata: dict[str, object],
-    tasks: Sequence[EvaluationTask],
-) -> tuple[set[tuple[str, str, str, str]], dict[tuple[str, str, str, str], int]]:
-    now = _utc_now()
-    metadata_json = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
-    with connection:
-        connection.execute(
-            """INSERT OR IGNORE INTO runs
-               (phase, fingerprint, created_at, updated_at, status, total_tasks, completed_tasks, metadata_json)
-               VALUES (?, ?, ?, ?, 'pending', ?, 0, ?)""",
-            (PHASE, fingerprint, now, now, len(tasks), metadata_json),
-        )
-        observed = connection.execute(
-            "SELECT total_tasks FROM runs WHERE phase = ? AND fingerprint = ?",
-            (PHASE, fingerprint),
-        ).fetchone()
-        if observed is None or observed[0] != len(tasks):
-            raise RuntimeError("Checkpoint incompativel com a lista de tarefas atual.")
-        connection.executemany(
-            """INSERT OR IGNORE INTO tasks
-               (phase, fingerprint, ordinal, dataset, clip_id, codec, setting, status, attempts, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)""",
-            [(PHASE, fingerprint, task.ordinal, *task.key, now) for task in tasks],
-        )
-        connection.execute(
-            """UPDATE tasks SET status = 'pending', error = NULL, attempts = 0, updated_at = ?
-               WHERE phase = ? AND fingerprint = ? AND status = 'failed'""",
-            (now, PHASE, fingerprint),
-        )
-        connection.execute(
-            """UPDATE tasks SET status = 'pending', updated_at = ?
-               WHERE phase = ? AND fingerprint = ? AND status = 'running'""",
-            (now, PHASE, fingerprint),
-        )
-        connection.execute(
-            """UPDATE runs SET status = 'running', updated_at = ?, metadata_json = ?
-               WHERE phase = ? AND fingerprint = ?""",
-            (now, metadata_json, PHASE, fingerprint),
-        )
-    rows = connection.execute(
-        """SELECT dataset, clip_id, codec, setting, status, attempts
-           FROM tasks WHERE phase = ? AND fingerprint = ?""",
-        (PHASE, fingerprint),
-    ).fetchall()
-    completed = {tuple(row[:4]) for row in rows if row[4] == "completed"}
-    attempts = {tuple(row[:4]): int(row[5]) for row in rows}
-    return completed, attempts
-
-
-def _clear_checkpoint_run(connection: sqlite3.Connection, fingerprint: str) -> tuple[int, int]:
-    with connection:
-        tasks_deleted = connection.execute(
-            "DELETE FROM tasks WHERE phase = ? AND fingerprint = ?",
-            (PHASE, fingerprint),
-        ).rowcount
-        runs_deleted = connection.execute(
-            "DELETE FROM runs WHERE phase = ? AND fingerprint = ?",
-            (PHASE, fingerprint),
-        ).rowcount
-    return tasks_deleted, runs_deleted
 
 
 def _checkpoint_results(
@@ -849,7 +541,7 @@ def _checkpoint_results(
 def _checkpoint_failure(
     connection: sqlite3.Connection,
     fingerprint: str,
-    tasks: Sequence[EvaluationTask],
+    tasks: Sequence[EncodecTask],
     error: str,
 ) -> None:
     now = _utc_now()
@@ -864,45 +556,6 @@ def _checkpoint_failure(
                WHERE phase = ? AND fingerprint = ?""",
             (now, PHASE, fingerprint),
         )
-
-
-def _export_csv(connection: sqlite3.Connection, fingerprint: str, output: Path) -> int:
-    rows = connection.execute(
-        """SELECT result_json FROM tasks
-           WHERE phase = ? AND fingerprint = ? AND status = 'completed'
-           ORDER BY ordinal""",
-        (PHASE, fingerprint),
-    ).fetchall()
-    records = [json.loads(row[0]) for row in rows]
-    table = pd.DataFrame.from_records(records, columns=RESULT_COLUMNS)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            dir=output.parent,
-            prefix=f".{output.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary:
-            temporary_path = Path(temporary.name)
-        table.to_csv(temporary_path, index=False)
-        os.replace(temporary_path, output)
-        temporary_path = None
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
-    return len(table)
-
-
-def _resource_snapshot() -> tuple[float, float]:
-    process = psutil.Process()
-    rss = process.memory_info().rss
-    for child in process.children(recursive=True):
-        try:
-            rss += child.memory_info().rss
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return psutil.cpu_percent(interval=None), rss / 1024**3
 
 
 def _clear_spool_directory(path: Path, remove_directory: bool = False) -> None:
@@ -927,7 +580,7 @@ def _cuda_device_count() -> int:
 def _run_cpu_pipeline(
     connection: sqlite3.Connection,
     fingerprint: str,
-    tasks: Sequence[EvaluationTask],
+    tasks: Sequence[EncodecTask],
     completed_keys: set[tuple[str, str, str, str]],
     model_name: str,
     batch_size: int,
@@ -1063,7 +716,7 @@ def _stop_gpu_workers(input_queues: Sequence[object], processes: Sequence[object
 def _run_pipeline(
     connection: sqlite3.Connection,
     fingerprint: str,
-    tasks: Sequence[EvaluationTask],
+    tasks: Sequence[EncodecTask],
     completed_keys: set[tuple[str, str, str, str]],
     gpu_count: int,
     initial_batch_size: int,
@@ -1087,7 +740,7 @@ def _run_pipeline(
     checkpoint_buffer: list[MetricOutcome] = []
     gpu_statistics: dict[int, dict[str, object]] = {}
     gpu_batches = {index: initial_batch_size for index in range(gpu_count)}
-    gpu_jobs: dict[int, tuple[int, list[EvaluationTask]]] = {}
+    gpu_jobs: dict[int, tuple[int, list[EncodecTask]]] = {}
     gpu_queued = {index: 0 for index in range(gpu_count)}
     work_id = 0
     total = len(tasks)
@@ -1157,7 +810,7 @@ def _run_pipeline(
     )
     processing_started = time.perf_counter()
 
-    def next_gpu_tasks(size: int) -> list[EvaluationTask]:
+    def next_gpu_tasks(size: int) -> list[EncodecTask]:
         for _ in range(len(bandwidth_order)):
             bandwidth = bandwidth_order[0]
             bandwidth_order.rotate(-1)
@@ -1467,14 +1120,14 @@ def _run_pipeline(
     )
 
 
-def _condition_label(task: EvaluationTask) -> str:
+def _condition_label(task: EncodecTask) -> str:
     if task.codec == "baseline":
         return "BASELINE"
     return f"ENCODEC {float(task.bandwidth_kbps):g} kbps"
 
 
 def _log_final_observability(
-    tasks: Sequence[EvaluationTask],
+    tasks: Sequence[EncodecTask],
     initially_completed: set[tuple[str, str, str, str]],
     pipeline: PipelineStats,
     preparation_seconds: float,
@@ -1680,14 +1333,14 @@ def run(
     pipeline_stats = PipelineStats(0.0, 0.0, 0.0, ())
     try:
         if force:
-            tasks_deleted, runs_deleted = _clear_checkpoint_run(connection, fingerprint)
+            tasks_deleted, runs_deleted = _clear_checkpoint_run(connection, PHASE, fingerprint)
             LOGGER.warning(
                 "--force: checkpoint atual removido (%d execucao; %d tarefas). "
                 "Outros fingerprints foram preservados.",
                 runs_deleted,
                 tasks_deleted,
             )
-        completed, _ = _prepare_checkpoint(connection, fingerprint, metadata, tasks)
+        completed, _ = _prepare_checkpoint(connection, PHASE, fingerprint, metadata, tasks)
         preparation_seconds = time.perf_counter() - total_started
         _section("Processamento")
         LOGGER.info(
@@ -1726,7 +1379,7 @@ def run(
         else:
             _clear_spool_directory(spool_directory, remove_directory=True)
         export_started = time.perf_counter()
-        rows = _export_csv(connection, fingerprint, output)
+        rows = _export_csv(connection, PHASE, fingerprint, output)
         export_seconds = time.perf_counter() - export_started
         if rows != len(tasks):
             raise RuntimeError(
@@ -1760,6 +1413,11 @@ def run(
 def _parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Executa ENCODEC multi-GPU com checkpoint SQLite."
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Executa o fluxo de teste em data/tests/encodec; as demais opcoes valem apenas com --test.",
     )
     parser.add_argument("--datasets", nargs="+", help="Datasets selecionados; padrao: todos.")
     parser.add_argument(
@@ -1812,6 +1470,18 @@ def _parse_arguments() -> argparse.Namespace:
 
 def main() -> None:
     arguments = _parse_arguments()
+    if not arguments.test:
+        from codeco.codec_config import codec_evaluation_config
+        from codeco.prepare_table import load_baseline
+
+        evaluation = codec_evaluation_config()
+        run(
+            baseline=load_baseline(),
+            max_clips_per_dataset=evaluation["max_clips_per_dataset"],
+            seed=int(evaluation["seed"]),
+            split=evaluation["split"],
+        )
+        return
     paths = CodecoPath.discover()
     test_directory = paths.tests / "encodec"
     baseline = load_standalone_examples()

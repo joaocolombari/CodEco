@@ -10,10 +10,13 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager, ExitStack
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
+import torch.nn as nn
 from tqdm import tqdm
 
 from codeco.codeco_path import CodecoPath
@@ -24,7 +27,7 @@ from codeco.environment import (
     configure_model_environment,
 )
 from codeco.ffmpeg import CONDITIONS as FFMPEG_CONDITIONS
-from codeco.observability import TqdmLoggingHandler
+from codeco.shared import configure_logging, log_section
 from codeco.prepare_table import CLIP_SECONDS, SAMPLE_RATE
 
 LOGGER = logging.getLogger("codeco.flops")
@@ -48,20 +51,10 @@ RESULT_COLUMNS = {
 
 
 def _configure_logging(paths, log_path: Path | None = None):
-    log_file = log_path or paths.logs / "flops.log"
-    if not LOGGER.handlers:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        persistent = logging.FileHandler(log_file, encoding="utf-8")
-        persistent.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-        LOGGER.addHandler(persistent)
-        LOGGER.addHandler(TqdmLoggingHandler(sys.stdout))
-        LOGGER.setLevel(logging.INFO)
-        LOGGER.propagate = False
-    return log_file
+    return configure_logging(LOGGER, log_path or paths.logs / "flops.log")
 
 
-def _section(title):
-    LOGGER.info("\n%s\n%s", title, "-" * 72)
+_section = partial(log_section, LOGGER)
 
 
 def _validate_result(table, source):
@@ -329,6 +322,53 @@ def _format_results(table):
     return "\n\n--------------------------\n\n".join(blocks)
 
 
+def _count_neural_flops(module: nn.Module, sample_input: torch.Tensor) -> tuple[float, float]:
+    module.eval()
+    with torch.no_grad():
+        try:
+            from thop import profile
+            macs, params = profile(module, inputs=(sample_input,), verbose=False)
+            return float(macs * 2.0), float(params)
+        except ImportError:
+            pass
+
+        try:
+            from ptflops import get_model_complexity_info
+            input_shape = tuple(sample_input.shape[1:])
+            macs, params = get_model_complexity_info(
+                module, input_shape, as_strings=False, print_per_layer_stat=False, verbose=False,
+            )
+            return float(macs * 2.0), float(params)
+        except ImportError:
+            pass
+
+        from torch.utils.flop_counter import FlopCounterMode
+        with FlopCounterMode(display=False) as fc:
+            _ = module(sample_input)
+        params = sum(p.numel() for p in module.parameters())
+        return float(fc.get_total_flops()), float(params)
+
+
+class _EncodecEncoderWrapper(nn.Module):
+    def __init__(self, encodec_model, bandwidth: float):
+        super().__init__()
+        self.model = encodec_model
+        self.bandwidth = bandwidth
+
+    def forward(self, x: torch.Tensor):
+        return self.model.encode(x, bandwidth=self.bandwidth)
+
+
+class _EncodecDecoderWrapper(nn.Module):
+    def __init__(self, encodec_model, audio_scales):
+        super().__init__()
+        self.model = encodec_model
+        self.audio_scales = audio_scales
+
+    def forward(self, audio_codes: torch.Tensor):
+        return self.model.decode(audio_codes, self.audio_scales, None)
+
+
 # ---- Notebook 08 (integration scripts/flops.py) counting, kept side by side ----
 # thop/ptflops on the whole encode()/decode() calls. It does not include the RVQ
 # codebook search, which the pipeline count above adds explicitly.
@@ -337,23 +377,17 @@ def _notebook08_encodec_flops(wav, model_name, bandwidths):
     import torch
     from transformers import EncodecModel
 
-    from codeco.benchmark.notebook08_flops import (
-        _EncodecDecoderWrapper,
-        _EncodecEncoderWrapper,
-        _count_neural_flops as count,
-    )
-
     model = EncodecModel.from_pretrained(model_name).eval()
     x_t = torch.from_numpy(wav).float()[None, None]
     x_t = x_t.repeat(1, model.config.audio_channels, 1)
     results = {}
     for bandwidth in bandwidths:
         enc_wrapper = _EncodecEncoderWrapper(model, float(bandwidth))
-        enc_flops, enc_params = count(enc_wrapper, x_t)
+        enc_flops, enc_params = _count_neural_flops(enc_wrapper, x_t)
         with torch.no_grad():
             enc_out = model.encode(x_t, bandwidth=float(bandwidth))
         dec_wrapper = _EncodecDecoderWrapper(model, enc_out.audio_scales)
-        dec_flops, dec_params = count(dec_wrapper, enc_out.audio_codes)
+        dec_flops, dec_params = _count_neural_flops(dec_wrapper, enc_out.audio_codes)
         results[float(bandwidth)] = {
             "nb08_iot_enc_flops": enc_flops,
             "nb08_iot_enc_gflops_per_s": (enc_flops / SECONDS) / 1e9,
@@ -486,6 +520,11 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Executa o fluxo de teste em data/tests/flops; as demais opcoes valem apenas com --test.",
+    )
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--perf", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
@@ -495,15 +534,18 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     try:
-        paths = CodecoPath.discover()
-        test_directory = paths.tests / "flops"
-        run(
-            args.repeats,
-            args.perf,
-            args.force,
-            output_path=test_directory / "results.csv",
-            log_path=test_directory / "execution.log",
-        )
+        if args.test:
+            paths = CodecoPath.discover()
+            test_directory = paths.tests / "flops"
+            run(
+                args.repeats,
+                args.perf,
+                args.force,
+                output_path=test_directory / "results.csv",
+                log_path=test_directory / "execution.log",
+            )
+        else:
+            run()
     except Exception:
         LOGGER.exception("Falha no benchmark.")
         raise SystemExit(1) from None

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import itertools
 import logging
 import multiprocessing as mp
 import os
 import shutil
-import subprocess
 import sys
 import tarfile
 import time
@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import Callable, Iterable
@@ -26,6 +27,7 @@ import pyarrow.parquet as parquet
 from tqdm import tqdm
 
 from codeco.codeco_path import CodecoPath
+from codeco.shared import configure_logging, log_header, log_section
 
 
 DATASET_NAMES = ("ecosoundset", "pteroset_ppa1")
@@ -53,35 +55,17 @@ class TqdmLoggingHandler(logging.StreamHandler):
 
 
 def _configure_logging(paths: CodecoPath) -> tuple[Path, bool]:
-    if LOGGER.handlers:
-        return paths.logs / "download_datasets.log", False
-    LOGGER.setLevel(logging.INFO)
-    LOGGER.propagate = False
-    terminal = TqdmLoggingHandler(sys.stdout)
-    terminal.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(terminal)
-
-    created = not paths.logs.is_dir()
-    paths.logs.mkdir(parents=True, exist_ok=True)
     log_file = paths.logs / "download_datasets.log"
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
-    )
-    LOGGER.addHandler(file_handler)
-    return log_file, created
+    if LOGGER.handlers:
+        return log_file, False
+    created = not paths.logs.is_dir()
+    return configure_logging(LOGGER, log_file), created
 
 
-def _pipeline_header(name: str) -> None:
-    line = "=" * 72
-    script = str(Path(sys.argv[0]).resolve())
-    command = subprocess.list2cmdline([sys.executable, script, *sys.argv[1:]])
-    LOGGER.info("\n%s\n%s\n[CMD]   %s\n%s", line, name, command, line)
+_pipeline_header = partial(log_header, LOGGER)
 
 
-def _section(name: str) -> None:
-    line = "-" * 72
-    LOGGER.info("\n%s\n%s", name, line)
+_section = partial(log_section, LOGGER)
 
 
 @dataclass(frozen=True)
@@ -1186,6 +1170,13 @@ def download_datasets(
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Baixa e valida os datasets congelados.")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Mesmo fluxo real: os datasets sao sempre baixados e validados.",
+    )
+    parser.parse_args()
     try:
         state = download_datasets()
         print(state)

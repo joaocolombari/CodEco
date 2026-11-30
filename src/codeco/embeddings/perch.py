@@ -1,12 +1,7 @@
-"""Generic foundation-model embedding pipeline.
-
-This module is the stable orchestration entry point for the BirdNET and Perch
-embedding backends.
-"""
+"""Perch 2 embedding backend."""
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import math
@@ -15,23 +10,43 @@ import subprocess
 import sys
 import time
 import traceback
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
 from codeco.codeco_path import CodecoPath
-from codeco.environment import EnvironmentState, configure_model_environment
-from codeco.prepare_table import (
-    BaselineState,
-    TqdmLoggingHandler,
-    load_pcm_clip,
-    load_standalone_examples,
+from codeco.prepare_table import load_pcm_clip
+from codeco.shared import _utc_now
+from codeco.embeddings.common import (
+    CHECKPOINT_SIZE,
+    CONDITIONS,
+    LOGGER,
+    MAX_ATTEMPTS,
+    SAMPLE_RATE,
+    _checkpoint_batch,
+    _completed_indices,
+    _configure_cuda_environment,
+    _configure_logging,
+    _connect_checkpoint,
+    _encodec_pool_parameters,
+    _prepare_embedding_file,
+    _process_condition,
+    _produce_encodec,
+    _select_clips,
+    _sha256_json,
+    _start_encodec_pool,
+    _stop_encodec_pool,
+    _tensorflow_gpu_count,
+    _write_index_csv,
+    _write_index_parquet,
+    seed_compatible_embeddings,
 )
 
+if TYPE_CHECKING:
+    from codeco.embeddings import EmbeddingRun
 
-MODEL_ORDER = ("birdnet", "perch")
+
 PERCH_GPU_MODEL_HANDLE = (
     "https://www.kaggle.com/models/google/bird-vocalization-classifier/"
     "TensorFlow2/perch_v2/2"
@@ -40,10 +55,8 @@ PERCH_CPU_MODEL_HANDLE = (
     "https://www.kaggle.com/models/google/bird-vocalization-classifier/"
     "TensorFlow2/perch_v2_cpu/1"
 )
-MAX_ATTEMPTS = 3
 MIN_THROUGHPUT_GAIN = 0.05
 PERCH_CALIBRATION_VERSION = 2
-LOGGER = logging.getLogger("codeco.embeddings")
 
 
 def _adapt_for_perch(audio: np.ndarray) -> np.ndarray:
@@ -52,22 +65,6 @@ def _adapt_for_perch(audio: np.ndarray) -> np.ndarray:
 
     values = np.asarray(audio, dtype=np.float32).reshape(-1)
     return adapt_for_perch(values)
-
-
-def _configure_logging(paths: CodecoPath, log_path: Path | None = None) -> Path:
-    log = log_path or paths.logs / "embeddings.log"
-    if LOGGER.handlers:
-        return log
-    LOGGER.setLevel(logging.INFO)
-    LOGGER.propagate = False
-    terminal = TqdmLoggingHandler(sys.stdout)
-    terminal.setFormatter(logging.Formatter("%(message)s"))
-    LOGGER.addHandler(terminal)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    file = logging.FileHandler(log, encoding="utf-8")
-    file.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-    LOGGER.addHandler(file)
-    return log
 
 
 def _perch_model_handle(gpu_count: int) -> str:
@@ -490,8 +487,6 @@ def _checkpoint_staging(
     condition_id: str,
     indices: Sequence[int],
 ) -> None:
-    from codeco.birdnet_embeddings import _utc_now
-
     now = _utc_now()
     with connection:
         connection.executemany(
@@ -522,7 +517,6 @@ def _stage_encodec_audio(
     import threading
 
     from tqdm import tqdm
-    import codeco.birdnet_embeddings as backend
 
     completed = _staged_indices(
         connection, fingerprint, dataset, condition.identifier
@@ -536,10 +530,10 @@ def _stage_encodec_audio(
             )
         completed = set()
     pending = [index for index in range(len(clips)) if index not in completed]
-    staged = backend._prepare_embedding_file(
+    staged = _prepare_embedding_file(
         stage_file,
         len(clips),
-        4 * backend.SAMPLE_RATE,
+        4 * SAMPLE_RATE,
     )
     if not pending:
         LOGGER.info(
@@ -554,7 +548,7 @@ def _stage_encodec_audio(
     audio_queue: queue.Queue = queue.Queue(maxsize=2)
     status_queue: queue.Queue = queue.Queue()
     producer = threading.Thread(
-        target=backend._produce_encodec,
+        target=_produce_encodec,
         args=(
             condition_id,
             condition,
@@ -589,7 +583,7 @@ def _stage_encodec_audio(
                 continue
             indices = [int(index) for index in message["indices"]]
             audio = np.asarray(message["audio"], dtype=np.float32)
-            expected = (len(indices), 4 * backend.SAMPLE_RATE)
+            expected = (len(indices), 4 * SAMPLE_RATE)
             if audio.shape != expected:
                 raise RuntimeError(
                     f"Reconstrucao ENCODEC com forma {audio.shape}; esperado {expected}."
@@ -674,14 +668,13 @@ def _process_staged_embeddings(
     import threading
 
     from tqdm import tqdm
-    import codeco.birdnet_embeddings as backend
 
     started = time.perf_counter()
-    completed = backend._completed_indices(
+    completed = _completed_indices(
         connection, fingerprint, dataset, condition.identifier
     )
     pending = [index for index in range(len(clips)) if index not in completed]
-    embeddings = backend._prepare_embedding_file(
+    embeddings = _prepare_embedding_file(
         embedding_file, len(clips), embedding_dimension
     )
     if not pending:
@@ -695,7 +688,7 @@ def _process_staged_embeddings(
     if not stage_file.is_file():
         raise RuntimeError(f"Reconstrucao ENCODEC ausente: {stage_file}")
     staged = np.load(stage_file, mmap_mode="r")
-    expected = (len(clips), 4 * backend.SAMPLE_RATE)
+    expected = (len(clips), 4 * SAMPLE_RATE)
     if staged.shape != expected or staged.dtype != np.float32:
         raise RuntimeError(
             f"Cache ENCODEC incompativel: {stage_file} | {staged.shape} | {staged.dtype}"
@@ -744,17 +737,17 @@ def _process_staged_embeddings(
             buffer.extend(indices)
             received += len(indices)
             progress.update(len(indices))
-            while len(buffer) >= backend.CHECKPOINT_SIZE:
+            while len(buffer) >= CHECKPOINT_SIZE:
                 embeddings.flush()
-                backend._checkpoint_batch(
+                _checkpoint_batch(
                     connection,
                     fingerprint,
                     dataset,
                     condition.identifier,
                     clips,
-                    buffer[: backend.CHECKPOINT_SIZE],
+                    buffer[: CHECKPOINT_SIZE],
                 )
-                buffer = buffer[backend.CHECKPOINT_SIZE :]
+                buffer = buffer[CHECKPOINT_SIZE :]
         producer.join(timeout=30)
         if not status_queue.empty():
             kind, detail = status_queue.get_nowait()
@@ -762,7 +755,7 @@ def _process_staged_embeddings(
                 raise RuntimeError(detail)
         if buffer:
             embeddings.flush()
-            backend._checkpoint_batch(
+            _checkpoint_batch(
                 connection,
                 fingerprint,
                 dataset,
@@ -780,77 +773,28 @@ def _process_staged_embeddings(
     )
 
 
-@dataclass(frozen=True)
-class EmbeddingRun:
-    """Arguments shared by foundation-model embedding backends."""
-
-    datasets: tuple[str, ...] | None
-    codecs: tuple[str, ...] | None
-    max_clips_per_dataset: int | None
-    seed: int
-    batch_size: int
-    max_batch_size: int
-    gpu_memory_fraction: float
-    encodec_memory_fraction: float
-    checkpoint_path: Path | None
-    force: bool
-    baseline: BaselineState
-    environment: EnvironmentState | None
-    artifact_directory: Path | None
-
-
-@dataclass(frozen=True)
-class EmbeddingBackend:
-    name: str
-    run: Callable[[EmbeddingRun], Path]
-    migrated: bool
-
-
-def _run_birdnet(arguments: EmbeddingRun) -> Path:
-    from codeco.birdnet_embeddings import run
-
-    return run(
-        baseline=arguments.baseline,
-        environment=arguments.environment,
-        datasets=arguments.datasets,
-        codecs=arguments.codecs,
-        max_clips_per_dataset=arguments.max_clips_per_dataset,
-        seed=arguments.seed,
-        batch_size=arguments.batch_size,
-        max_batch_size=arguments.max_batch_size,
-        gpu_memory_fraction=arguments.gpu_memory_fraction,
-        encodec_memory_fraction=arguments.encodec_memory_fraction,
-        checkpoint_path=arguments.checkpoint_path,
-        force=arguments.force,
-        artifact_directory=arguments.artifact_directory,
-    )
-
-
-def _run_perch(arguments: EmbeddingRun) -> Path:
+def run(arguments: EmbeddingRun) -> Path:
     import multiprocessing as mp
     import queue
     from dataclasses import asdict
 
     import pandas as pd
     import psutil
-    import codeco.birdnet_embeddings as backend
-    from codeco.ffmpeg import _ffmpeg_installation, _load_clip
+    from codeco.ffmpeg import _ffmpeg_installation
+    from codeco.shared import _load_clip
 
     paths = CodecoPath.discover()
-    backend._configure_cuda_environment()
+    _configure_cuda_environment()
     os.environ.setdefault("MPLCONFIGDIR", str(paths.cache / "matplotlib"))
     Path(os.environ["MPLCONFIGDIR"]).mkdir(parents=True, exist_ok=True)
     log = _configure_logging(
         paths,
         (
-            arguments.artifact_directory / "perch.log"
+            arguments.artifact_directory / "embeddings.log"
             if arguments.artifact_directory is not None
             else None
         ),
     )
-    backend.LOGGER.handlers = LOGGER.handlers
-    backend.LOGGER.setLevel(logging.INFO)
-    backend.LOGGER.propagate = False
     checkpoint = arguments.checkpoint_path or paths.cache / "checkpoints.sqlite3"
     output = (
         arguments.artifact_directory / "perch_embeddings.csv"
@@ -862,7 +806,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
         if arguments.artifact_directory is not None
         else paths.cache / "perch_embeddings"
     )
-    clips = backend._select_clips(
+    clips = _select_clips(
         arguments.baseline,
         arguments.datasets,
         arguments.max_clips_per_dataset,
@@ -880,14 +824,14 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
     ffmpeg = (ffmpeg_system, ffmpeg_lc3)
     cpu_workers = max(1, psutil.cpu_count(logical=False) or 1)
     gpu_count = (
-        backend._tensorflow_gpu_count()
+        _tensorflow_gpu_count()
         if arguments.environment is None
         else arguments.environment.system.tensorflow_gpu_count
     )
     gpu_indices = list(range(gpu_count))
     selected_conditions = tuple(
         condition
-        for condition in backend.CONDITIONS
+        for condition in CONDITIONS
         if arguments.codecs is None or condition.codec in set(arguments.codecs)
     )
     if not selected_conditions:
@@ -938,7 +882,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
         "batch_size": arguments.batch_size,
         "max_batch_size": arguments.max_batch_size,
     }
-    fingerprint = backend._sha256_json(metadata)
+    fingerprint = _sha256_json(metadata)
 
     LOGGER.info("Log: %s", log)
     LOGGER.info("Checkpoint: %s", checkpoint)
@@ -992,7 +936,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
     calibration_dimensions: set[int] = set()
     calibration_keys: dict[int, str] = {}
     missing_calibrations = []
-    calibration_connection = backend._connect_checkpoint(checkpoint)
+    calibration_connection = _connect_checkpoint(checkpoint)
     try:
         calibration_connection.execute(
             """CREATE TABLE IF NOT EXISTS perch_calibrations (
@@ -1015,7 +959,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                 "max_batch_size": useful_batch_limit,
                 "minimum_throughput_gain": MIN_THROUGHPUT_GAIN,
             }
-            calibration_key = backend._sha256_json(calibration_metadata)
+            calibration_key = _sha256_json(calibration_metadata)
             calibration_keys[worker_id] = calibration_key
             row = calibration_connection.execute(
                 "SELECT result_json FROM perch_calibrations "
@@ -1122,7 +1066,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                             calibration_keys[worker_id],
                             json.dumps(metadata_by_worker[worker_id], ensure_ascii=False),
                             json.dumps(result, ensure_ascii=False),
-                            backend._utc_now(),
+                            _utc_now(),
                         ),
                     )
             LOGGER.info(
@@ -1136,7 +1080,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
         for dataset, dataset_clips in clips.groupby("dataset", sort=False)
     }
     stage_files: dict[tuple[str, str], Path] = {}
-    staging_connection = backend._connect_checkpoint(checkpoint)
+    staging_connection = _connect_checkpoint(checkpoint)
     encodec_pool = None
     try:
         staging_connection.execute(
@@ -1156,8 +1100,6 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                 (fingerprint,),
             )
         staging_connection.commit()
-
-        from codeco.embedding_cache import seed_compatible_embeddings
 
         imported = 0
         if not arguments.force:
@@ -1188,7 +1130,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                 embedding_completed = (
                     set()
                     if arguments.force
-                    else backend._completed_indices(
+                    else _completed_indices(
                         staging_connection,
                         fingerprint,
                         dataset,
@@ -1218,17 +1160,17 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                 len(staging_jobs),
             )
             encodec_workers, encodec_initial_batch, encodec_max_batch = (
-                backend._encodec_pool_parameters(
+                _encodec_pool_parameters(
                     gpu_indices,
                     arguments.batch_size,
                     arguments.max_batch_size,
                 )
             )
             encodec_job_size = (
-                backend.CHECKPOINT_SIZE if gpu_indices else 1
+                CHECKPOINT_SIZE if gpu_indices else 1
             )
             encodec_checkpoint_size = (
-                backend.CHECKPOINT_SIZE if gpu_indices else 1
+                CHECKPOINT_SIZE if gpu_indices else 1
             )
             LOGGER.info(
                 "EnCodec %s | workers=%d | batch=%d | lote=%d | checkpoint=%d.",
@@ -1238,7 +1180,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                 encodec_job_size,
                 encodec_checkpoint_size,
             )
-            encodec_pool = backend._start_encodec_pool(
+            encodec_pool = _start_encodec_pool(
                 encodec_workers,
                 encodec_initial_batch,
                 encodec_max_batch,
@@ -1269,7 +1211,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                 )
     finally:
         if encodec_pool is not None:
-            backend._stop_encodec_pool(encodec_pool)
+            _stop_encodec_pool(encodec_pool)
             LOGGER.info(
                 "Reconstrucoes ENCODEC preparadas; modelo encerrado e VRAM liberada."
             )
@@ -1344,7 +1286,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
         raise RuntimeError(f"Workers Perch discordam na dimensao: {dimensions}")
     embedding_dimension = dimensions.pop()
 
-    connection = backend._connect_checkpoint(checkpoint)
+    connection = _connect_checkpoint(checkpoint)
     records = []
     started = time.perf_counter()
     producer_batch_size = (
@@ -1352,7 +1294,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
     )
     worker_statistics = []
     try:
-        now = backend._utc_now()
+        now = _utc_now()
         with connection:
             if arguments.force:
                 connection.execute(
@@ -1395,7 +1337,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
             clip_index.insert(
                 0, "row_index", np.arange(len(clip_index), dtype=np.int64)
             )
-            backend._write_index_parquet(clip_index, clips_file)
+            _write_index_parquet(clip_index, clips_file)
             dataset_tables[str(dataset)] = dataset_clips
             clips_files[str(dataset)] = clips_file
 
@@ -1457,7 +1399,7 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                         )
                 else:
                     completed, resumed, processed, seconds = (
-                        backend._process_condition(
+                        _process_condition(
                             connection=connection,
                             fingerprint=fingerprint,
                             dataset=dataset,
@@ -1491,12 +1433,12 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
                         "embeddings_file": paths.project_relative(embedding_file),
                     }
                 )
-                backend._write_index_csv(records, output)
+                _write_index_csv(records, output)
         with connection:
             connection.execute(
                 "UPDATE birdnet_runs SET status='completed', updated_at=? "
                 "WHERE fingerprint=?",
-                (backend._utc_now(), fingerprint),
+                (_utc_now(), fingerprint),
             )
     finally:
         connection.close()
@@ -1539,136 +1481,3 @@ def _run_perch(arguments: EmbeddingRun) -> Path:
         )
     LOGGER.info("Tempo total Perch: %.2f s", time.perf_counter() - started)
     return output
-
-
-BACKENDS = {
-    "birdnet": EmbeddingBackend("birdnet", _run_birdnet, migrated=True),
-    "perch": EmbeddingBackend("perch", _run_perch, migrated=True),
-}
-
-
-def _ordered_models(models: Sequence[str] | None) -> tuple[str, ...]:
-    requested = set(models or MODEL_ORDER)
-    unknown = requested.difference(BACKENDS)
-    if unknown:
-        raise ValueError(f"Modelos desconhecidos: {', '.join(sorted(unknown))}")
-    return tuple(model for model in MODEL_ORDER if model in requested)
-
-
-def run(
-    models: Sequence[str] | None = None,
-    datasets: Sequence[str] | None = None,
-    codecs: Sequence[str] | None = None,
-    max_clips_per_dataset: int | None = None,
-    seed: int = 42,
-    batch_size: int = 32,
-    max_batch_size: int = 512,
-    gpu_memory_fraction: float = 0.85,
-    encodec_memory_fraction: float = 0.8,
-    checkpoint_path: Path | None = None,
-    force: bool = False,
-    baseline: BaselineState | None = None,
-    environment: EnvironmentState | None = None,
-) -> list[Path]:
-    configure_model_environment(CodecoPath.discover())
-    selected = _ordered_models(models)
-    standalone = baseline is None
-    selected_baseline = baseline or load_standalone_examples()
-    paths = CodecoPath.discover()
-    artifact_directory = paths.tests / "embeddings" if standalone else None
-    if artifact_directory is not None:
-        artifact_directory.mkdir(parents=True, exist_ok=True)
-    selected_checkpoint = checkpoint_path or (
-        artifact_directory / "checkpoints.sqlite3"
-        if artifact_directory is not None
-        else None
-    )
-    arguments = EmbeddingRun(
-        datasets=tuple(datasets) if datasets is not None else None,
-        codecs=tuple(codecs) if codecs is not None else None,
-        max_clips_per_dataset=max_clips_per_dataset,
-        seed=seed,
-        batch_size=batch_size,
-        max_batch_size=max_batch_size,
-        gpu_memory_fraction=gpu_memory_fraction,
-        encodec_memory_fraction=encodec_memory_fraction,
-        checkpoint_path=selected_checkpoint,
-        force=force,
-        baseline=selected_baseline,
-        environment=environment,
-        artifact_directory=artifact_directory,
-    )
-    outputs = []
-    for number, model in enumerate(selected, 1):
-        backend = BACKENDS[model]
-        print("\n" + "=" * 72)
-        print(f"EMBEDDINGS {number}/{len(selected)} | {model.upper()}")
-        print("=" * 72)
-        outputs.append(backend.run(arguments))
-    return outputs
-
-
-def _parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Gera embeddings de foundation models em ordem deterministica."
-    )
-    parser.add_argument(
-        "--models",
-        nargs="+",
-        choices=MODEL_ORDER,
-        default=list(MODEL_ORDER),
-        help="Modelos a processar; BirdNET sempre precede Perch.",
-    )
-    parser.add_argument("--datasets", nargs="+")
-    parser.add_argument("--codecs", nargs="+")
-    parser.add_argument("--max-clips-per-dataset", type=int, default=0)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--max-batch-size", type=int, default=512)
-    parser.add_argument("--gpu-memory-fraction", type=float, default=0.85)
-    parser.add_argument("--encodec-memory-fraction", type=float, default=0.8)
-    parser.add_argument("--checkpoint", type=Path)
-    parser.add_argument("--force", action="store_true")
-    arguments = parser.parse_args()
-    if arguments.max_clips_per_dataset < 0:
-        parser.error("--max-clips-per-dataset nao pode ser negativo.")
-    if arguments.batch_size < 1:
-        parser.error("--batch-size deve ser maior que zero.")
-    if arguments.max_batch_size < arguments.batch_size:
-        parser.error("--max-batch-size deve ser maior ou igual a --batch-size.")
-    if not 0 < arguments.gpu_memory_fraction < 1:
-        parser.error("--gpu-memory-fraction deve estar entre zero e um.")
-    if not 0 < arguments.encodec_memory_fraction < 1:
-        parser.error("--encodec-memory-fraction deve estar entre zero e um.")
-    return arguments
-
-
-def main() -> None:
-    arguments = _parse_arguments()
-    run(
-        models=arguments.models,
-        datasets=arguments.datasets,
-        codecs=arguments.codecs,
-        max_clips_per_dataset=(
-            None
-            if arguments.max_clips_per_dataset == 0
-            else arguments.max_clips_per_dataset
-        ),
-        seed=arguments.seed,
-        batch_size=arguments.batch_size,
-        max_batch_size=arguments.max_batch_size,
-        gpu_memory_fraction=arguments.gpu_memory_fraction,
-        encodec_memory_fraction=arguments.encodec_memory_fraction,
-        checkpoint_path=arguments.checkpoint,
-        force=arguments.force,
-    )
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None
-    except Exception as error:
-        print(f"Falha no pipeline de embeddings: {error}", file=sys.stderr)
-        raise SystemExit(1) from None
