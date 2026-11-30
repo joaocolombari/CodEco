@@ -1,0 +1,3 @@
+corpus,windows,groups,classes,splits,multilabel_windows,manifest
+ecosoundset,14954,505,34,"{'test': 2507, 'train': 8916, 'val': 3531}",4809,config/manifests.parquet
+pteroset_ppa1,10368,29,10,"{'test': 1728, 'train': 7392, 'val': 1248}",159,config/manifests.parquet

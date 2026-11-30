@@ -1,0 +1,45 @@
+corpus,label,windows,groups
+ecosoundset,Gryllus campestris,3090,37
+ecosoundset,Roeseliana roeselii,2945,128
+ecosoundset,Isophya kraussii,2165,25
+ecosoundset,Tettigonia viridissima,1813,110
+ecosoundset,Pseudochorthippus parallelus parallelus,1302,89
+ecosoundset,Platycleis albopunctata albopunctata,1227,58
+ecosoundset,Tettigonia cantans,874,43
+ecosoundset,Ruspolia nitidula nitidula,653,22
+ecosoundset,Bicolorana bicolor bicolor,638,39
+ecosoundset,Chorthippus biguttulus biguttulus,609,41
+ecosoundset,Oecanthus pellucens pellucens,552,10
+ecosoundset,Euthystira brachyptera,445,16
+ecosoundset,Metrioptera saussuriana,406,24
+ecosoundset,Chorthippus apricarius apricarius,404,30
+ecosoundset,Chorthippus brunneus brunneus,337,18
+ecosoundset,Decticus verrucivorus verrucivorus,313,19
+ecosoundset,Nemobius sylvestris sylvestris,275,24
+ecosoundset,Stenobothrus lineatus lineatus,273,12
+ecosoundset,Polysarcus denticauda,270,5
+ecosoundset,Decticus albifrons,229,22
+ecosoundset,Chorthippus dorsatus dorsatus,223,24
+ecosoundset,Chorthippus mollis mollis,215,25
+ecosoundset,Ephippiger diurnus diurnus,184,15
+ecosoundset,Omocestus rufipes,177,30
+ecosoundset,Metrioptera buyssoni,137,8
+ecosoundset,Chorthippus jacobsi,108,13
+ecosoundset,Chorthippus saulcyi vicdessossi,102,8
+ecosoundset,Stauroderus scalaris scalaris,94,8
+ecosoundset,Euchorthippus elegantulus,83,6
+ecosoundset,Omocestus raymondi,79,9
+ecosoundset,Chorthippus vagans vagans,74,8
+ecosoundset,Euchorthippus declivus,68,10
+ecosoundset,Arcyptera fusca,66,5
+ecosoundset,Pseudochorthippus montanus,53,4
+pteroset_ppa1,Cyanocorax violaceus,364,29
+pteroset_ppa1,Psarocolius angustifrons,172,26
+pteroset_ppa1,Ramphastos tucanus,158,26
+pteroset_ppa1,Rupornis magnirostris,147,23
+pteroset_ppa1,Sclateria naevia,135,16
+pteroset_ppa1,Crypturellus cinereus,115,21
+pteroset_ppa1,Ortalis guttata,109,24
+pteroset_ppa1,Orthopsittaca manilatus,81,16
+pteroset_ppa1,Crypturellus undulatus,80,17
+pteroset_ppa1,Cacicus cela,71,19

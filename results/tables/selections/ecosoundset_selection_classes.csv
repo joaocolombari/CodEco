@@ -1,0 +1,35 @@
+label,windows,groups,log1p_windows,z_score,count_cutoff,enough_windows,enough_groups,selected,selection_reason
+Gryllus campestris,1942,22,7.57198844937744,2.127752006981243,62,True,True,True,selected
+Roeseliana roeselii,1560,84,7.353081920515432,1.9289752649706813,62,True,True,True,selected
+Isophya kraussii,1434,13,7.268920128193722,1.852552661376136,62,True,True,True,selected
+Tettigonia viridissima,859,69,6.756932389247553,1.3876453092467396,62,True,True,True,selected
+Platycleis albopunctata albopunctata,740,35,6.608000625296087,1.2524087268841362,62,True,True,True,selected
+Pseudochorthippus parallelus parallelus,738,51,6.6052979209482015,1.24995455264053,62,True,True,True,selected
+Ruspolia nitidula nitidula,427,12,6.059123195581797,0.7540039154382723,62,True,True,True,selected
+Tettigonia cantans,416,25,6.0330862217988015,0.7303611997673264,62,True,True,True,selected
+Bicolorana bicolor bicolor,414,23,6.028278520230698,0.7259955956017735,62,True,True,True,selected
+Oecanthus pellucens pellucens,358,5,5.883322388488279,0.5943690618843835,62,True,True,True,selected
+Chorthippus biguttulus biguttulus,312,25,5.746203190540153,0.4698588082299065,62,True,True,True,selected
+Metrioptera saussuriana,296,11,5.6937321388027,0.42221278886054664,62,True,True,True,selected
+Chorthippus apricarius apricarius,241,15,5.488937726156687,0.23625046814144932,62,True,True,True,selected
+Polysarcus denticauda,231,2,5.44673737166631,0.19793069293467278,62,True,False,False,below_group_cutoff
+Euthystira brachyptera,207,10,5.337538079701318,0.09877294008233914,62,True,True,True,selected
+Decticus verrucivorus verrucivorus,205,11,5.327876168789581,0.08999950064855246,62,True,True,True,selected
+Nemobius sylvestris sylvestris,183,16,5.214935757608986,-0.01255535275174847,62,True,True,True,selected
+Decticus albifrons,157,13,5.062595033026967,-0.15088742107955402,62,True,True,True,selected
+Chorthippus dorsatus dorsatus,151,11,5.0238805208462765,-0.18604189838003185,62,True,True,True,selected
+Stenobothrus lineatus lineatus,146,8,4.990432586778736,-0.21641409145939353,62,True,True,True,selected
+Ephippiger diurnus diurnus,116,7,4.762173934797756,-0.4236829719828395,62,True,True,True,selected
+Chorthippus mollis mollis,107,14,4.68213122712422,-0.49636526581738716,62,True,True,True,selected
+Omocestus rufipes,98,19,4.59511985013459,-0.5753754174367306,62,True,True,True,selected
+Metrioptera buyssoni,93,5,4.543294782270004,-0.6224348550796001,62,True,True,True,selected
+Chorthippus brunneus brunneus,66,10,4.204692619390966,-0.9299004894977154,62,True,True,True,selected
+Euchorthippus elegantulus,65,4,4.189654742026425,-0.9435555425690746,62,True,True,True,selected
+Chorthippus saulcyi vicdessossi,63,4,4.1588830833596715,-0.9714975600494857,62,True,True,True,selected
+Omocestus raymondi,62,6,4.143134726391533,-0.9857977598033236,62,True,True,True,selected
+Stauroderus scalaris scalaris,59,4,4.0943445622221,-1.0301013716059377,62,False,True,False,below_count_cutoff
+Euchorthippus declivus,54,5,4.007333185232471,-1.1091115232252804,62,False,True,False,below_count_cutoff
+Chorthippus jacobsi,49,9,3.912023005428146,-1.195657352262144,62,False,True,False,below_count_cutoff
+Chorthippus vagans vagans,46,5,3.8501476017100584,-1.2518429362445334,62,False,True,False,below_count_cutoff
+Arcyptera fusca,37,3,3.6375861597263857,-1.4448580607098984,62,False,True,False,below_count_cutoff
+Pseudochorthippus montanus,32,2,3.4965075614664802,-1.5729636237340074,62,False,False,False,below_count_cutoff

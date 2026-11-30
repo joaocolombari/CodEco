@@ -34,6 +34,17 @@ def _git(root: Path, *arguments: str) -> str | None:
     return process.stdout.strip() if process.returncode == 0 else None
 
 
+def _portable(value: str, root: Path) -> str:
+    """Never record an absolute path: project paths become root-relative, others their name."""
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        return value
+    try:
+        return candidate.relative_to(root).as_posix() or "."
+    except ValueError:
+        return candidate.name
+
+
 def _packages() -> dict[str, str | None]:
     names = (
         "birdnet", "birdnetlib", "librosa", "numpy", "pandas", "scikit-learn",
@@ -62,8 +73,8 @@ def write_run_metadata(environment=None, output: Path | None = None) -> Path:
     system = getattr(environment, "system", None)
     payload = {
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "command": [sys.executable, *sys.argv],
-        "working_directory": str(Path.cwd()),
+        "command": [_portable(value, paths.root) for value in (sys.executable, *sys.argv)],
+        "working_directory": _portable(str(Path.cwd()), paths.root),
         "git": {
             "commit": _git(paths.root, "rev-parse", "HEAD"),
             "branch": _git(paths.root, "branch", "--show-current"),

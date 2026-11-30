@@ -1,0 +1,83 @@
+{
+  "created_at_utc": "2026-11-26T01:42:37.848996+00:00",
+  "command": [
+    ".venv/bin/python",
+    "src/codeco/main.py",
+    "--clean"
+  ],
+  "working_directory": ".",
+  "git": {
+    "commit": "ac12f53297711599884df73aeb759269b380db04",
+    "branch": "pipeline",
+    "dirty": true
+  },
+  "protocol": {
+    "sample_rate_hz": 48000,
+    "bit_depth": 16,
+    "channels": 1,
+    "window_seconds": 4.0,
+    "segment_hop_seconds": 1.0,
+    "birdnet_seconds": 3.0,
+    "birdnet_sample_rate_hz": 48000,
+    "perch_seconds": 5.0,
+    "perch_sample_rate_hz": 32000,
+    "perch_padding": "symmetric_zero"
+  },
+  "foundation_frontends": {
+    "birdnet": {
+      "input_sample_rate_hz": 48000,
+      "input_seconds": 3.0,
+      "nyquist_hz": 24000.0,
+      "effective_passband_status": "requires empirical frontend audit"
+    },
+    "perch": {
+      "input_sample_rate_hz": 32000,
+      "input_seconds": 5.0,
+      "nyquist_hz": 16000.0,
+      "adaptation": "4 s resampled then symmetric 0.5 s zero padding"
+    }
+  },
+  "artifacts_sha256": {
+    "config/manifests.parquet": "e7edf847d8843a93f9f95372bc2034102a9816cdf3e0eae3784dfc529d2253d7",
+    "config/prepare_baseline_class_selection.json": "37fcebbcb3475b44430b831f0016aaafd9308526272f7cf14535fb1d7b80ae7f",
+    "config/codec_conditions.json": "c9c7bcfacccea261c0dce99a8fcc2566865d884ad9de92a576d66d48b6b639db",
+    "config/signal_protocol.json": "d7844ab005feb3b71eee5c4446ccef7dd7d9f7789282d10ee2953c8302d793a1",
+    "pyproject.toml": "e40d6ad50deb6529c95b6eba0f29ef0b37e16ebae9da00b13a1a2a19e0917a00",
+    "uv.lock": "028a8d75bf135ca5085ec62223399fca6f7097c704a2f10f3e5ed2a192d1d947"
+  },
+  "system": {
+    "platform": "Linux-7.3.5-arch1-1-x86_64-with-glibc2.44",
+    "machine": "x86_64",
+    "processor": "",
+    "python": "3.12.16",
+    "cpu_count": 16,
+    "device": "cuda",
+    "cuda_available": true,
+    "gpus": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 5070 Ti",
+        "total_memory_bytes": 16650797056
+      },
+      {
+        "index": 1,
+        "name": "NVIDIA GeForce RTX 3060",
+        "total_memory_bytes": 12510101504
+      }
+    ]
+  },
+  "packages": {
+    "birdnet": "1.5.0",
+    "birdnetlib": "0.18.1",
+    "librosa": "0.11.0",
+    "numpy": "1.26.4",
+    "pandas": "2.3.3",
+    "scikit-learn": "1.8.0",
+    "scikit-maad": "1.5.2",
+    "scipy": "1.17.1",
+    "soundfile": "0.13.1",
+    "tensorflow": "2.21.0",
+    "torch": "2.15.0",
+    "transformers": "5.23.0"
+  }
+}

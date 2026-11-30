@@ -1,0 +1,48 @@
+{
+  "rule": {
+    "k_sigma": 1.0,
+    "minimum_groups": 3,
+    "seed": 42,
+    "fit_split": "train"
+  },
+  "fit_distribution": "Gaussian moments on log1p training-window counts",
+  "log_mean": 5.22876256984931,
+  "log_std": 1.1012683206689073,
+  "count_cutoff": 62,
+  "selected_class_count": 27,
+  "selected_classes": [
+    "Gryllus campestris",
+    "Roeseliana roeselii",
+    "Isophya kraussii",
+    "Tettigonia viridissima",
+    "Platycleis albopunctata albopunctata",
+    "Pseudochorthippus parallelus parallelus",
+    "Ruspolia nitidula nitidula",
+    "Tettigonia cantans",
+    "Bicolorana bicolor bicolor",
+    "Oecanthus pellucens pellucens",
+    "Chorthippus biguttulus biguttulus",
+    "Metrioptera saussuriana",
+    "Chorthippus apricarius apricarius",
+    "Euthystira brachyptera",
+    "Decticus verrucivorus verrucivorus",
+    "Nemobius sylvestris sylvestris",
+    "Decticus albifrons",
+    "Chorthippus dorsatus dorsatus",
+    "Stenobothrus lineatus lineatus",
+    "Ephippiger diurnus diurnus",
+    "Chorthippus mollis mollis",
+    "Omocestus rufipes",
+    "Metrioptera buyssoni",
+    "Chorthippus brunneus brunneus",
+    "Euchorthippus elegantulus",
+    "Chorthippus saulcyi vicdessossi",
+    "Omocestus raymondi"
+  ],
+  "corpus": "ecosoundset",
+  "artifacts_sha256": {
+    "classes": "27efb7bd00adc5bc689785b48ce8f90fd7856730271a7adc8e4116ada99006ba",
+    "manifest": "28ef2478103f148f3eebb65e80384ef85cbf89c4a092bbffeed3ed51eb690f5b",
+    "balance": "8400d004b34565e51570127773f94482ad5b82e710719a460d29f88439752a5c"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "rule": {
+    "k_sigma": 1.0,
+    "minimum_groups": 3,
+    "seed": 42,
+    "fit_split": "train"
+  },
+  "fit_distribution": "Gaussian moments on log1p training-window counts",
+  "log_mean": 4.512331273881552,
+  "log_std": 0.4607279766054108,
+  "count_cutoff": 57,
+  "selected_class_count": 9,
+  "selected_classes": [
+    "Cyanocorax violaceus",
+    "Psarocolius angustifrons",
+    "Ramphastos tucanus",
+    "Rupornis magnirostris",
+    "Sclateria naevia",
+    "Ortalis guttata",
+    "Crypturellus cinereus",
+    "Orthopsittaca manilatus",
+    "Crypturellus undulatus"
+  ],
+  "corpus": "pteroset_ppa1",
+  "artifacts_sha256": {
+    "classes": "5c57baa275f62188d39a6c04fdf77557b7215c0784fe9c2253a901a353d2bc06",
+    "manifest": "c60c2e2f9c08496f0e894dc7104202c0ce449d97dbf40bdc15fb3c0f1f871d70",
+    "balance": "c9a451386c479aeda9a47b4883862adfe79eaf41780be00c9ed1e424539375cb"
+  }
+}

@@ -16,3 +16,5 @@ data/samples/
 data/tests/
 data/cache/
 data/checkpoints/
+
+results/logs/

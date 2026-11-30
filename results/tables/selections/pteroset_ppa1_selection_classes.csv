@@ -1,0 +1,11 @@
+label,windows,groups,log1p_windows,z_score,count_cutoff,enough_windows,enough_groups,selected,selection_reason
+Cyanocorax violaceus,270,20,5.602118820879701,2.365360043962546,57,True,True,True,selected
+Psarocolius angustifrons,119,18,4.787491742782046,0.5972297817203197,57,True,True,True,selected
+Ramphastos tucanus,118,19,4.77912349311153,0.5790666787714334,57,True,True,True,selected
+Rupornis magnirostris,101,16,4.624972813284271,0.24448599851185174,57,True,True,True,selected
+Sclateria naevia,92,9,4.532599493153256,0.0439917267908026,57,True,True,True,selected
+Ortalis guttata,77,16,4.356708826689592,-0.33777511914637315,57,True,True,True,selected
+Crypturellus cinereus,76,15,4.343805421853684,-0.3657816772264323,57,True,True,True,selected
+Orthopsittaca manilatus,61,11,4.127134385045092,-0.8360614253871561,57,True,True,True,selected
+Crypturellus undulatus,58,11,4.07753744390572,-0.9437105017571138,57,True,True,True,selected
+Cacicus cela,48,13,3.8918202981106265,-1.3468055062398787,57,False,True,False,below_count_cutoff

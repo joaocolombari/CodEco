@@ -11,6 +11,8 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from codeco.codeco_path import CodecoPath
+
 
 CORPUS_MANIFESTS = {
     "ecosoundset": "data/manifests/ecosoundset_manifest_v1.csv",
@@ -245,5 +247,5 @@ def load_manifest_windows(corpus: str, manifest_path: Path) -> pd.DataFrame:
     df["corpus"] = corpus
     df["split"] = df["source_split"].astype(str)
     df["labels"] = df["target_labels"].fillna("").astype(str)
-    df["manifest_path"] = str(manifest_path)
+    df["manifest_path"] = CodecoPath.discover().project_relative(manifest_path)
     return df.reset_index(drop=True)
